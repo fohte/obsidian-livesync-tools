@@ -1,0 +1,23 @@
+{
+  "name": "livesync",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#*": "./src/*.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "conc pnpm:test:type pnpm:test:unit",
+    "test:type": "tsc --noEmit -p tsconfig.json",
+    "test:unit": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "minimatch": "10.2.6"
+  },
+  "devDependencies": {
+    "diff-match-patch": "1.0.5"
+  }
+}

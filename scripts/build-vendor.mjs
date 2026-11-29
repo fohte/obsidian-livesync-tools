@@ -9,7 +9,10 @@ const entry = resolve(
   root,
   'vendor/livesync-bridge/lib/src/API/DirectFileManipulatorV2.ts',
 )
-const outfile = resolve(root, 'vendor-dist/direct-file-manipulator.mjs')
+const outfile = resolve(
+  root,
+  'livesync/vendor-dist/direct-file-manipulator.mjs',
+)
 
 mkdirSync(dirname(outfile), { recursive: true })
 
@@ -37,6 +40,7 @@ await build({
   target: 'node26',
   logLevel: 'info',
   resolveExtensions: ['.ts', '.mts', '.js', '.mjs'],
+  nodePaths: [resolve(root, 'livesync/node_modules')],
   loader: { '.ts': 'ts', '.mts': 'ts' },
   plugins: [aliasPlugin],
   banner: {
