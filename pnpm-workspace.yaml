@@ -1,6 +1,7 @@
 packages:
   - 'backup'
   - 'livesync'
+  - 'mcp'
 
 allowBuilds:
   # required by vitest's transformer

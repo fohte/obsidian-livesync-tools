@@ -15,6 +15,9 @@ subpackages:
     type: node
   - name: livesync
     type: node
+  - name: mcp
+    type: node
+    web_app: true
 type: base
 use_release_please: false
 vrt: false

@@ -7,6 +7,7 @@
   "include": [
     "backup/src/**/*",
     "livesync/src/**/*",
+    "mcp/src/**/*",
     "scripts/**/*",
     "vitest.config.ts",
     "eslint.config.js"

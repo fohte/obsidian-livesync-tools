@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest'
+
+import { VaultIndex } from '#vault-index'
+
+describe('VaultIndex', () => {
+  it('masks secret patterns in search snippets and fetched note text', () => {
+    const index = new VaultIndex({
+      paths: [],
+      secretPatterns: ['token: [A-Za-z0-9]+'],
+    })
+    index.upsert(
+      'Projects/Example.md',
+      [
+        '---',
+        'title: Example project',
+        'tags: [work, planning]',
+        '---',
+        'The deployment token: abc123 is private.',
+      ].join('\n'),
+    )
+
+    const result = (): unknown => ({
+      search: index.search('deployment'),
+      fetched: index.fetch('Projects/Example.md'),
+    })
+
+    expect(result()).toEqual({
+      search: [
+        {
+          id: 'Projects/Example.md',
+          title: 'Example project',
+          url: 'obsidian://open?file=Projects%2FExample.md',
+          snippet: 'The deployment ***REDACTED*** is private.',
+        },
+      ],
+      fetched: {
+        id: 'Projects/Example.md',
+        path: 'Projects/Example.md',
+        title: 'Example project',
+        url: 'obsidian://open?file=Projects%2FExample.md',
+        text: [
+          '---',
+          'title: Example project',
+          'tags: [work, planning]',
+          '---',
+          'The deployment ***REDACTED*** is private.',
+        ].join('\n'),
+        snippetSource: 'The deployment ***REDACTED*** is private.',
+        tags: ['planning', 'work'],
+      },
+    })
+  })
+
+  it('excludes configured paths and lists note tags', () => {
+    const index = new VaultIndex({
+      paths: ['Private/**'],
+      secretPatterns: [],
+    })
+    index.upsert('Private/Hidden.md', 'hidden note #secret')
+    index.upsert('Public/Visible.md', 'visible note #daily')
+
+    const output = (): unknown => ({
+      search: index.search('hidden'),
+      notes: index.listNotes(),
+      tags: index.listTags(),
+    })
+
+    expect(output()).toEqual({
+      search: [],
+      notes: [
+        {
+          id: 'Public/Visible.md',
+          title: 'Visible',
+          url: 'obsidian://open?file=Public%2FVisible.md',
+          tags: ['daily'],
+        },
+      ],
+      tags: [{ tag: 'daily', count: 1 }],
+    })
+  })
+
+  it('ranks matches in titles and paths ahead of body-only matches', () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    index.upsert('Notes/Body.md', 'A garden grows near the window.')
+    index.upsert('Gardens/Notes.md', 'A notebook for planting ideas.')
+
+    expect(index.search('garden')).toEqual([
+      {
+        id: 'Gardens/Notes.md',
+        title: 'Notes',
+        url: 'obsidian://open?file=Gardens%2FNotes.md',
+        snippet: 'A notebook for planting ideas.',
+      },
+      {
+        id: 'Notes/Body.md',
+        title: 'Body',
+        url: 'obsidian://open?file=Notes%2FBody.md',
+        snippet: 'A garden grows near the window.',
+      },
+    ])
+  })
+})
