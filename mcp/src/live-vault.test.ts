@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 
 import type { CouchDbConfig } from 'livesync/config'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   type ChangesFeed,
@@ -10,6 +10,11 @@ import {
   type VaultChange,
 } from '#live-vault'
 import { VaultIndex } from '#vault-index'
+
+vi.mock('livesync', () => ({
+  createLivesyncClient: () => undefined,
+  waitForLivesyncReady: (ready: Promise<void>) => ready,
+}))
 
 type VaultFile = {
   readonly path: string
