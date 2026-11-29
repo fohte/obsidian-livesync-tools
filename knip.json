@@ -28,6 +28,8 @@
       "ignore": ["commitlint-plugin-no-external-refs.cjs"]
     },
     "backup": {},
-    "livesync": {}
+    "livesync": {
+      "ignoreDependencies": ["diff-match-patch"]
+    }
   }
 }

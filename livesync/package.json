@@ -16,5 +16,8 @@
   },
   "dependencies": {
     "minimatch": "10.2.6"
+  },
+  "devDependencies": {
+    "diff-match-patch": "1.0.5"
   }
 }

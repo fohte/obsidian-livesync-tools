@@ -40,6 +40,7 @@ await build({
   target: 'node26',
   logLevel: 'info',
   resolveExtensions: ['.ts', '.mts', '.js', '.mjs'],
+  nodePaths: [resolve(root, 'livesync/node_modules')],
   loader: { '.ts': 'ts', '.mts': 'ts' },
   plugins: [aliasPlugin],
   banner: {
