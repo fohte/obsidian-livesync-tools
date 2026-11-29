@@ -10,6 +10,28 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
           doc: { _id: string; _rev?: string },
           options?: { force?: boolean },
         ): Promise<unknown>
+        changes(options: {
+          since: string | number
+          include_docs: true
+          live: true
+          selector: Record<string, unknown>
+        }): {
+          on(
+            event: 'change',
+            listener: (change: {
+              readonly id: string
+              readonly seq: string | number
+              readonly deleted?: boolean
+              readonly doc?: {
+                readonly path?: string
+                readonly deleted?: boolean
+              }
+            }) => void,
+          ): this
+          on(event: 'error', listener: (error: Error) => void): this
+          cancel(): void
+        }
+        info(): Promise<{ readonly update_seq: string | number }>
       }
       deleteDBEntry(path: string, options?: { rev?: string }): Promise<boolean>
     }
@@ -34,6 +56,7 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
     ): Promise<
       | false
       | {
+          path: string
           _rev?: string
           data: string[]
           type?: string

@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "backup",
-    "livesync"
+    "livesync",
+    "mcp"
   ],
   "packageManager": "pnpm@12.4.1",
   "type": "module",
@@ -15,7 +16,7 @@
     "test": "pnpm -r run test",
     "build:vendor": "node scripts/build-vendor.mjs",
     "build:app": "node scripts/build-app.mjs",
-    "build": "pnpm run build:vendor && pnpm run build:app"
+    "build": "pnpm run build:vendor && pnpm run build:app && pnpm --filter mcp build"
   },
   "devDependencies": {
     "@commitlint/cli": "21.2.2",

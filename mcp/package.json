@@ -1,0 +1,29 @@
+{
+  "name": "mcp",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "conc pnpm:test:type pnpm:test:unit",
+    "test:type": "tsc --noEmit -p tsconfig.json",
+    "test:unit": "vitest run --config vitest.config.ts",
+    "build": "node ../scripts/build-vendor.mjs && tsup",
+    "start": "node --import @fohte/service-kit/otel-register dist/index.js",
+    "dev": "tsx watch --import @fohte/service-kit/otel-register src/index.ts"
+  },
+  "dependencies": {
+    "@fohte/service-kit": "0.1.18",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "express": "5.2.1",
+    "livesync": "workspace:*",
+    "neverthrow": "8.2.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "tsup": "8.5.1",
+    "tsx": "4.23.15"
+  }
+}

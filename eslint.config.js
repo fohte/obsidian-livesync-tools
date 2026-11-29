@@ -11,6 +11,7 @@ export default config(
       'vendor-dist/**',
       'livesync/vendor-dist/**',
       'dist/**',
+      'mcp/dist/**',
     ],
   },
   {
