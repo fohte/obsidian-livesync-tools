@@ -1,6 +1,6 @@
 # obsidian-livesync-tools
 
-Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data and `backup` for backing up vaults to Git and applying Git changes to CouchDB. An `mcp` package is in progress.
+Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data, `backup` for backing up vaults to Git and applying Git changes to CouchDB, and `mcp` for read-only access to vault notes through MCP.
 
 This project is not affiliated with or endorsed by Obsidian or the Self-hosted LiveSync project.
 
@@ -98,6 +98,61 @@ docker run --rm \
 Replace the sample email with the exact author email used by backup commits; the comparison is exact.
 
 Exit code `0` means all eligible changes were applied or already present. Exit code `1` means one or more paths conflicted; other eligible changes may still have been applied. Exit code `2` indicates invalid arguments or configuration, or a Git/CouchDB processing failure. Review reported conflicts before advancing the applied ref.
+
+## MCP
+
+The MCP server exposes read-only vault search and browsing over Streamable HTTP at `/mcp`. Its container image is `ghcr.io/fohte/obsidian-livesync-tools/mcp:latest`.
+
+The server decrypts the vault using the same E2E passphrase and LiveSync settings as the vault. Use a CouchDB account that can read the LiveSync database but cannot write to it. The database must already have its LiveSync encryption salt; the server does not create or change it.
+
+Create an environment file such as `.env.mcp` with the required settings below, then start the container:
+
+```sh
+docker run --rm \
+  --env-file .env.mcp \
+  -e HOST=0.0.0.0 \
+  -p 127.0.0.1:8080:8080 \
+  ghcr.io/fohte/obsidian-livesync-tools/mcp:latest
+```
+
+The default listener is `127.0.0.1:8080`. The example binds the host port to loopback; set `HOST=0.0.0.0` so the process accepts connections from Docker's network. The MCP server has no built-in authentication. Protect it with an authenticated reverse proxy or access gateway before exposing it beyond the host. Configure the MCP client to use `http://127.0.0.1:8080/mcp` for this local example.
+
+| Variable                                                                         | Required | Description                                                                                                                            |
+| -------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `COUCHDB_URL`                                                                    | Yes      | CouchDB URL.                                                                                                                           |
+| `COUCHDB_USERNAME`                                                               | Yes      | CouchDB username. Prefer a dedicated account with read-only database access.                                                           |
+| `COUCHDB_PASSWORD`                                                               | Yes      | CouchDB password.                                                                                                                      |
+| `COUCHDB_DATABASE`                                                               | Yes      | LiveSync database name.                                                                                                                |
+| `LIVESYNC_PASSPHRASE`                                                            | Yes      | LiveSync E2E passphrase.                                                                                                               |
+| `LIVESYNC_OBFUSCATE_PASSPHRASE`                                                  | No       | Path-obfuscation passphrase. Defaults to `LIVESYNC_PASSPHRASE`; an empty value disables path obfuscation.                              |
+| `LIVESYNC_CHUNK_SPLITTER_V2`                                                     | No       | Enable chunk splitter v2; defaults to `true`.                                                                                          |
+| `LIVESYNC_COMPRESSION`                                                           | No       | Enable LiveSync compression; defaults to `false`.                                                                                      |
+| `LIVESYNC_FILENAME_CASE_SENSITIVE`                                               | No       | Enable case-sensitive filename handling; defaults to `false`.                                                                          |
+| `EXCLUDE_PATHS`                                                                  | No       | Additional glob patterns for paths to exclude from the index. Separate multiple patterns with commas or newlines.                      |
+| `EXCLUDE_SECRET_PATTERNS`                                                        | No       | Regular expressions whose matches in note text are replaced with `***REDACTED***`. Separate multiple patterns with commas or newlines. |
+| `HOST`                                                                           | No       | Listener address; defaults to `127.0.0.1`.                                                                                             |
+| `PORT`                                                                           | No       | Listener port; defaults to `8080`.                                                                                                     |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                             | No       | Optional Sentry reporting settings. Set `SENTRY_ENVIRONMENT` when using `SENTRY_DSN`.                                                  |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | No       | Optional OpenTelemetry exporter settings.                                                                                              |
+
+The built-in exclusions are `.obsidian/plugins/obsidian-livesync/data.json`, `.trash/**`, and `**/*.tmp`. Secret patterns are applied before indexing, so they mask both fetched note contents and search excerpts.
+
+All tools are read-only:
+
+| Tool         | Description                                                 |
+| ------------ | ----------------------------------------------------------- |
+| `search`     | Find matching notes and return excerpts with citation URLs. |
+| `fetch`      | Retrieve a complete note using the ID returned by `search`. |
+| `list_notes` | List notes in path order, with offset and limit pagination. |
+| `list_tags`  | List tags and the number of notes using each tag.           |
+
+### Operation and recovery
+
+At startup, the server reads Markdown notes into memory and then applies CouchDB changes to its index. Memory use grows with the indexed vault content. If the process stops or the index is stale, check the CouchDB connection and server logs, then restart the container to rebuild the index from CouchDB. Change-feed errors are logged and the server retries the feed automatically. The index is not a backup: recover vault data from CouchDB or your configured backup, then restart the MCP server to reload it.
+
+### Future write support
+
+Write tools may be enabled only when explicit safeguards are in place. Each write must require human approval and save both the before and after contents immediately. Identify MCP-originated changes through the write path rather than infer the author from CouchDB events. Abort a write if saving the before state fails, and reject updates when the document revision has changed to avoid overwriting a concurrent edit.
 
 ## Development
 
