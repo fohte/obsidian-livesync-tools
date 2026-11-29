@@ -26,7 +26,7 @@ export const createHttpApp = (
       void closeResult.match(
         () => undefined,
         () => {
-          logger.error('mcp_request_cleanup_failed')
+          logger.error('mcp_request_cleanup_failed', { kind: 'cleanup' })
         },
       )
     })
@@ -39,7 +39,7 @@ export const createHttpApp = (
     void requestResult.match(
       () => undefined,
       () => {
-        logger.error('mcp_request_failed')
+        logger.error('mcp_request_failed', { kind: 'request' })
         if (!response.headersSent)
           response.status(500).end('Internal server error')
       },

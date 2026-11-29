@@ -9,5 +9,7 @@ const initResult = Result.fromThrowable(
 )()
 
 if (initResult.isErr()) {
-  new SafeLogger().error('observability_init_failed')
+  new SafeLogger().error('observability_init_failed', {
+    kind: 'observability',
+  })
 }

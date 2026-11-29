@@ -9,7 +9,7 @@ import { VaultIndex } from '#vault-index'
 const logger = new SafeLogger()
 const configResult = loadMcpConfig()
 if (configResult.isErr()) {
-  logger.error('mcp_config_invalid')
+  logger.error('mcp_config_invalid', { kind: 'config' })
   process.exitCode = 2
 } else {
   const config = configResult.value
@@ -17,9 +17,13 @@ if (configResult.isErr()) {
   const vault = new LiveVaultIndex(config.couchdb, index, logger)
   const startResult = await vault.start()
   if (startResult.isErr()) {
-    logger.error('mcp_vault_initialization_failed')
+    logger.error('mcp_vault_initialization_failed', {
+      kind: startResult.error.kind,
+    })
     const closeResult = await vault.close()
-    if (closeResult.isErr()) logger.error('mcp_vault_close_failed')
+    if (closeResult.isErr()) {
+      logger.error('mcp_vault_close_failed', { kind: 'cleanup' })
+    }
     process.exitCode = 1
   } else {
     const app = createHttpApp(index, config.host, logger)

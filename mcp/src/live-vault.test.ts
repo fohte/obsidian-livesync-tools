@@ -59,6 +59,8 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
   readonly files = new Map<string, VaultFile>()
   readonly initialFiles: (false | VaultFile)[]
+  delayedRead: Promise<false | VaultFile> | undefined
+  readCount = 0
   closed = false
 
   constructor(
@@ -73,6 +75,12 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
 
   getById(id: string): Promise<false | VaultFile> {
+    this.readCount += 1
+    if (this.delayedRead !== undefined) {
+      const delayedRead = this.delayedRead
+      this.delayedRead = undefined
+      return delayedRead
+    }
     return Promise.resolve(this.files.get(id) ?? false)
   }
 
@@ -137,12 +145,32 @@ describe('LiveVaultIndex', () => {
     })
     const initial = beforeChange()
 
+    const staleFile: VaultFile = {
+      path: 'Journal/Welcome.md',
+      type: 'plain',
+      data: [
+        'The deployment is an outdated revision. token: older is private.',
+      ],
+    }
+    let resolveStaleRead: (file: VaultFile) => void = () => undefined
+    client.delayedRead = new Promise((resolve) => {
+      resolveStaleRead = resolve
+    })
+    client.files.set(staleFile.path, staleFile)
+    database.feed?.emitChange({ id: 'Journal/Welcome.md', seq: 42 })
+    await Promise.resolve()
+
     client.files.set('Journal/Welcome.md', {
       path: 'Journal/Welcome.md',
       type: 'plain',
-      data: ['The deployment token: example-value is private.'],
+      data: [
+        'The deployment is the current revision. token: newer is private.',
+      ],
     })
-    database.feed?.emitChange({ id: 'Journal/Welcome.md', seq: 42 })
+    database.feed?.emitChange({ id: 'Journal/Welcome.md', seq: 43 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const readsBeforeStaleRead = client.readCount
+    resolveStaleRead(staleFile)
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     const afterChange = (): unknown => ({
@@ -150,12 +178,24 @@ describe('LiveVaultIndex', () => {
       fetched: index.fetch('Journal/Welcome.md'),
       tags: index.listTags(),
     })
-    const final = afterChange()
+    const afterUpdate = afterChange()
+    client.files.delete('Journal/Welcome.md')
+    database.feed?.emitChange({ id: 'Journal/Welcome.md', seq: 44 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const afterDelete = (): unknown => ({
+      search: index.search('deployment'),
+      notes: index.listNotes(),
+      fetched: index.fetch('Journal/Welcome.md'),
+      tags: index.listTags(),
+    })
+    const deleted = afterDelete()
     const close = await vault.close()
     const output = (): unknown => ({
       started: start.isOk(),
       initial,
-      final,
+      readsBeforeStaleRead,
+      afterUpdate,
+      deleted,
       changeOptions: database.options,
       feedCancelled: database.feed?.cancelled,
       clientClosed: client.closed,
@@ -191,13 +231,15 @@ describe('LiveVaultIndex', () => {
           tags: ['daily', 'travel'],
         },
       },
-      final: {
+      readsBeforeStaleRead: 1,
+      afterUpdate: {
         search: [
           {
             id: 'Journal/Welcome.md',
             title: 'Welcome',
             url: 'obsidian://open?file=Journal%2FWelcome.md',
-            snippet: 'The deployment ***REDACTED*** is private.',
+            snippet:
+              'The deployment is the current revision. ***REDACTED*** is private.',
           },
         ],
         fetched: {
@@ -205,12 +247,14 @@ describe('LiveVaultIndex', () => {
           path: 'Journal/Welcome.md',
           title: 'Welcome',
           url: 'obsidian://open?file=Journal%2FWelcome.md',
-          text: 'The deployment ***REDACTED*** is private.',
-          snippetSource: 'The deployment ***REDACTED*** is private.',
+          text: 'The deployment is the current revision. ***REDACTED*** is private.',
+          snippetSource:
+            'The deployment is the current revision. ***REDACTED*** is private.',
           tags: [],
         },
         tags: [],
       },
+      deleted: { search: [], notes: [], fetched: undefined, tags: [] },
       changeOptions: [
         {
           since: 41,

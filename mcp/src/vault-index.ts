@@ -1,7 +1,7 @@
 import type { ExcludeConfig } from 'livesync/config'
 import { ExcludeFilter } from 'livesync/exclude'
 
-import { createSnippet, parseMarkdown } from '#markdown'
+import { createSnippet, isMarkdownPath, parseMarkdown } from '#markdown'
 
 export interface IndexedNote {
   readonly id: string
@@ -31,9 +31,6 @@ export interface ListedTag {
   readonly tag: string
   readonly count: number
 }
-
-const isMarkdownPath = (path: string): boolean =>
-  /\.(?:md|markdown)$/iu.test(path)
 
 const createNoteUrl = (path: string): string =>
   `obsidian://open?file=${encodeURIComponent(path)}`

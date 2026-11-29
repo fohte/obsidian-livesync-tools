@@ -3,6 +3,9 @@ const titleFromPath = (path: string): string => {
   return name.replace(/\.(?:md|markdown)$/i, '')
 }
 
+export const isMarkdownPath = (path: string): boolean =>
+  /\.(?:md|markdown)$/iu.test(path)
+
 const parseFrontmatter = (
   content: string,
 ): {

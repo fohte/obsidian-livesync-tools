@@ -5,11 +5,10 @@ import {
 } from 'livesync'
 import { ResultAsync } from 'neverthrow'
 
-import { SafeLogger } from '#logger'
+import { LiveVaultStartupError, type LiveVaultStartupKind } from '#errors'
+import { classifyErrorKind, SafeLogger } from '#logger'
+import { isMarkdownPath } from '#markdown'
 import { VaultIndex } from '#vault-index'
-
-const isMarkdownPath = (path: string): boolean =>
-  /\.(?:md|markdown)$/iu.test(path)
 
 export interface VaultChange {
   readonly id: string
@@ -73,6 +72,7 @@ export class LiveVaultIndex {
   private readonly dfm: LiveVaultClient
   private readonly pathsById = new Map<string, string>()
   private readonly pendingIds = new Set<string>()
+  private readonly refreshQueues = new Map<string, Promise<void>>()
   private feed: ChangesFeed | undefined
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private lastSequence: string | number = 0
@@ -89,8 +89,12 @@ export class LiveVaultIndex {
     this.dfm = clientFactory(couchdb, { requireExistingSalt: true })
   }
 
-  start(): ResultAsync<void, Error> {
-    return ResultAsync.fromPromise(this.initialize(), toError)
+  start(): ResultAsync<void, LiveVaultStartupError> {
+    const phase: { kind: LiveVaultStartupKind } = { kind: 'connection' }
+    return ResultAsync.fromPromise(
+      this.initialize(phase),
+      (cause) => new LiveVaultStartupError(phase.kind, cause),
+    )
   }
 
   close(): ResultAsync<void, Error> {
@@ -105,7 +109,9 @@ export class LiveVaultIndex {
     )
   }
 
-  private async initialize(): Promise<void> {
+  private async initialize(phase: {
+    kind: LiveVaultStartupKind
+  }): Promise<void> {
     await waitForLivesyncReady(
       this.dfm.ready.promise,
       30_000,
@@ -114,10 +120,12 @@ export class LiveVaultIndex {
           `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
         ),
     )
+    phase.kind = 'database_info'
     const { update_seq: sequence } =
       await this.dfm.liveSyncLocalDB.localDatabase.info()
     this.lastSequence = sequence
     this.watchChanges(sequence)
+    phase.kind = 'document_enumeration'
     for await (const file of this.dfm.enumerateAllNormalDocs({
       metaOnly: false,
     })) {
@@ -130,6 +138,7 @@ export class LiveVaultIndex {
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) this.index.upsert(path, file.data.join(''))
     }
+    phase.kind = 'document_indexing'
     this.loading = false
     const pending = [...this.pendingIds]
     this.pendingIds.clear()
@@ -153,18 +162,22 @@ export class LiveVaultIndex {
         return
       }
       const result = ResultAsync.fromPromise(
-        this.refresh(change.id),
-        () => new Error('CouchDB change could not be indexed'),
+        this.queueRefresh(change.id),
+        toError,
       )
       void result.match(
         () => undefined,
-        () => {
-          this.logger.error('mcp_index_change_failed')
+        (error) => {
+          this.logger.error('mcp_index_change_failed', {
+            kind: classifyErrorKind(error),
+          })
         },
       )
     })
-    feed.on('error', () => {
-      this.logger.error('mcp_changes_feed_failed')
+    feed.on('error', (error) => {
+      this.logger.error('mcp_changes_feed_failed', {
+        kind: classifyErrorKind(error),
+      })
       feed.cancel()
       if (this.reconnectTimer !== undefined || this.closed) return
       this.reconnectTimer = setTimeout(() => {
@@ -197,5 +210,21 @@ export class LiveVaultIndex {
     }
     this.pathsById.set(id, path)
     this.index.upsert(path, entry.data.join(''))
+  }
+
+  private queueRefresh(id: string): Promise<void> {
+    const previous = this.refreshQueues.get(id) ?? Promise.resolve()
+    const refresh = previous.then(
+      () => this.refresh(id),
+      () => this.refresh(id),
+    )
+    this.refreshQueues.set(id, refresh)
+    const clearQueue = (): void => {
+      if (this.refreshQueues.get(id) === refresh) {
+        this.refreshQueues.delete(id)
+      }
+    }
+    void refresh.then(clearQueue, clearQueue)
+    return refresh
   }
 }
