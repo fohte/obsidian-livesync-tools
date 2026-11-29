@@ -54,7 +54,7 @@ export class LivesyncVaultFetcher implements VaultFetcher {
   private readonly dfm: ReturnType<typeof createLivesyncClient>
 
   constructor(config: CouchDbConfig) {
-    this.dfm = createLivesyncClient(config)
+    this.dfm = createLivesyncClient(config, { requireExistingSalt: true })
   }
 
   async *fetchAll(): AsyncIterable<VaultFile> {
@@ -75,15 +75,19 @@ export class LivesyncVaultFetcher implements VaultFetcher {
       })) {
         if (entry === false) continue
         const path = entry.path
-        if (path.length === 0) continue
-        const joined = entry.data.join('')
+        if (path.length === 0 || entry.deleted === true) continue
         if (entry.type === BINARY_ENTRY_TYPE) {
           yield {
             path,
-            content: { kind: 'binary', bytes: Buffer.from(joined, 'base64') },
+            content: {
+              kind: 'binary',
+              bytes: Buffer.concat(
+                entry.data.map((chunk) => Buffer.from(chunk, 'base64')),
+              ),
+            },
           }
         } else if (entry.type === TEXT_ENTRY_TYPE) {
-          yield { path, content: { kind: 'text', text: joined } }
+          yield { path, content: { kind: 'text', text: entry.data.join('') } }
         }
         // Other entry types (legacy, internal, etc.) are skipped.
       }

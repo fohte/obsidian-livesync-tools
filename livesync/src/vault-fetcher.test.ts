@@ -2,14 +2,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CouchDbConfig } from '#config'
 
-type FakeEntry = false | { path: string; data: string[]; type?: string }
+type FakeEntry =
+  false | { path: string; data: string[]; deleted?: boolean; type?: string }
 
 const state = vi.hoisted(() => ({
   resolveReady: undefined as (() => void) | undefined,
   entries: [] as FakeEntry[],
   enumerateCallCount: 0,
-  lastInstance: undefined as { $$getReplicator: () => unknown } | undefined,
+  lastInstance: undefined as
+    | {
+        $$getReplicator: () => unknown
+        putSyncParameters: () => Promise<boolean>
+        getReplicationPBKDF2Salt: (
+          setting: unknown,
+          refresh?: boolean,
+        ) => Promise<Uint8Array>
+      }
+    | undefined,
   throwAfterEntries: undefined as Error | undefined,
+  requireSalt: false,
+  syncParamWriteCount: 0,
+  rawGetCount: 0,
 }))
 
 vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
@@ -20,6 +33,14 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
     $$getReplicator: () => unknown = () => {
       throw new Error('Method not implemented.')
     }
+    async putSyncParameters(): Promise<boolean> {
+      state.syncParamWriteCount++
+      return true
+    }
+    async rawGet(): Promise<false> {
+      state.rawGetCount++
+      return false
+    }
     constructor() {
       this.ready = {
         promise: new Promise<void>((resolve) => {
@@ -28,8 +49,21 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
       }
       state.lastInstance = this
     }
+    async getReplicationPBKDF2Salt(
+      _setting: unknown,
+      _refresh?: boolean,
+    ): Promise<Uint8Array> {
+      void _setting
+      void _refresh
+      const stored = await this.putSyncParameters()
+      if (!stored) throw new Error('Failed to fetch synchronisation parameters')
+      return new Uint8Array([1])
+    }
     async *enumerateAllNormalDocs() {
       state.enumerateCallCount++
+      if (state.requireSalt) {
+        await this.getReplicationPBKDF2Salt({}, false)
+      }
       for (const entry of state.entries) yield entry
       if (state.throwAfterEntries) throw state.throwAfterEntries
     }
@@ -71,6 +105,9 @@ beforeEach(() => {
   state.enumerateCallCount = 0
   state.lastInstance = undefined
   state.throwAfterEntries = undefined
+  state.requireSalt = false
+  state.syncParamWriteCount = 0
+  state.rawGetCount = 0
 })
 
 describe('LivesyncVaultFetcher.fetchAll', () => {
@@ -95,6 +132,20 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
         data: [Buffer.from([0xff, 0xd8]).toString('base64')],
         type: 'newnote',
       },
+      {
+        path: 'attachments/multi-chunk.bin',
+        data: [
+          Buffer.from([0, 1]).toString('base64'),
+          Buffer.from([2, 3, 255]).toString('base64'),
+        ],
+        type: 'newnote',
+      },
+      {
+        path: 'notes/deleted.md',
+        data: ['gone'],
+        type: 'plain',
+        deleted: true,
+      },
       false,
       { path: '', data: ['x'], type: 'plain' },
       { path: 'internal/ignored', data: ['x'], type: 'other' },
@@ -109,6 +160,27 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
         path: 'attachments/photo.jpg',
         content: { kind: 'binary', bytes: Buffer.from([0xff, 0xd8]) },
       },
+      {
+        path: 'attachments/multi-chunk.bin',
+        content: { kind: 'binary', bytes: Buffer.from([0, 1, 2, 3, 255]) },
+      },
+    ])
+  })
+
+  it('fails on missing encryption salt without writing sync parameters', async () => {
+    state.requireSalt = true
+    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
+    const done = collect(fetcher.fetchAll())
+    state.resolveReady?.()
+
+    expect(
+      await done
+        .catch((error: unknown) => error)
+        .then((error) => [error, state.syncParamWriteCount, state.rawGetCount]),
+    ).toEqual([
+      new Error('CouchDB sync parameters do not contain a PBKDF2 salt'),
+      0,
+      1,
     ])
   })
 
