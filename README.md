@@ -135,7 +135,7 @@ The default listener is `127.0.0.1:8080`. The example binds the host port to loo
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                             | No       | Optional Sentry reporting settings. Set `SENTRY_ENVIRONMENT` when using `SENTRY_DSN`.                                                  |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | No       | Optional OpenTelemetry exporter settings.                                                                                              |
 
-The built-in exclusions are `.obsidian/plugins/obsidian-livesync/data.json`, `.trash/**`, and `**/*.tmp`. Secret patterns are applied before indexing, so they mask both fetched note contents and search excerpts.
+The built-in path exclusions described in Backup apply to this index as well. Secret patterns are applied before indexing, so they mask both fetched note contents and search excerpts.
 
 All tools are read-only:
 
@@ -152,7 +152,7 @@ At startup, the server reads Markdown notes into memory and then applies CouchDB
 
 ### Future write support
 
-Write tools may be enabled only when explicit safeguards are in place. Each write must require human approval and save both the before and after contents immediately. Identify MCP-originated changes through the write path rather than infer the author from CouchDB events. Abort a write if saving the before state fails, and reject updates when the document revision has changed to avoid overwriting a concurrent edit.
+Write support is not implemented. Any future write support must meet the requirements in the [MCP write safety policy](docs/mcp-write-safety.md).
 
 ## Development
 
