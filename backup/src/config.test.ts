@@ -19,6 +19,11 @@ const fullEnv = (): Record<string, string> => ({
   EXCLUDE_SECRET_PATTERNS: 'sk-[A-Za-z0-9]+',
 })
 
+const errorOutput = (error: ConfigError) => ({
+  name: error.name,
+  message: error.message,
+})
+
 describe('loadConfig', () => {
   it('parses a complete env into BackupConfig', () => {
     expect(loadConfig(fullEnv())._unsafeUnwrap()).toEqual({
@@ -76,12 +81,15 @@ describe('loadConfig', () => {
   it.each(['0', '-1', '1.5', 'invalid'])(
     'rejects invalid backup intervals %s',
     (value) => {
-      expect(
-        loadConfig({
-          ...fullEnv(),
-          BACKUP_DEBOUNCE_MS: value,
-        })._unsafeUnwrapErr(),
-      ).toBeInstanceOf(ConfigError)
+      const error = loadConfig({
+        ...fullEnv(),
+        BACKUP_DEBOUNCE_MS: value,
+      })._unsafeUnwrapErr()
+
+      expect(errorOutput(error)).toEqual({
+        name: 'ConfigError',
+        message: 'invalid positive integer env: BACKUP_DEBOUNCE_MS',
+      })
     },
   )
 

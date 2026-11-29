@@ -146,6 +146,7 @@ export class BackupDaemon {
     await this.dependencies.monitor.start(() => {
       this.onChange()
     })
+    if (this.stopped) return
     this.scheduleDailyBackup()
     await this.executeBackup()
   }

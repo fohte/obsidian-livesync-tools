@@ -73,4 +73,67 @@ describe('CouchDbChangesFeed', () => {
       url: 'http://couchdb.invalid:5984/prefix/vault/_changes?feed=longpoll&since=7-g1&include_docs=false&timeout=60000',
     })
   })
+
+  it('returns a feed error when the request transport rejects', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error('connection refused'))
+    const feed = new CouchDbChangesFeed(config, fetcher)
+    const result = await feed.currentSequence(new AbortController().signal)
+
+    const actual = result.isErr()
+      ? { error: { name: result.error.name, message: result.error.message } }
+      : { value: result.value }
+    expectOutput(actual, {
+      error: {
+        name: 'ChangesFeedError',
+        message: 'changes request failed',
+      },
+    })
+  })
+
+  it('returns the HTTP status when CouchDB rejects a request', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('unavailable', { status: 503 }))
+    const feed = new CouchDbChangesFeed(config, fetcher)
+    const result = await feed.currentSequence(new AbortController().signal)
+
+    const actual = result.isErr()
+      ? { error: { name: result.error.name, message: result.error.message } }
+      : { value: result.value }
+    expectOutput(actual, {
+      error: {
+        name: 'ChangesFeedError',
+        message: 'changes request returned HTTP 503',
+      },
+    })
+  })
+
+  it.each([
+    {
+      body: 'not-json',
+      expected: 'invalid changes response JSON',
+    },
+    {
+      body: JSON.stringify({ results: [] }),
+      expected: 'invalid changes response',
+    },
+  ])(
+    'rejects malformed changes response bodies',
+    async ({ body, expected }) => {
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response(body, { status: 200 }))
+      const feed = new CouchDbChangesFeed(config, fetcher)
+      const result = await feed.currentSequence(new AbortController().signal)
+
+      const actual = result.isErr()
+        ? { error: { name: result.error.name, message: result.error.message } }
+        : { value: result.value }
+      expectOutput(actual, {
+        error: { name: 'ChangesFeedError', message: expected },
+      })
+    },
+  )
 })

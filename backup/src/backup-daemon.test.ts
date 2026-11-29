@@ -243,6 +243,44 @@ describe('CouchDbChangesMonitor', () => {
   )
   afterEach(() => vi.useRealTimers())
 
+  it('retries the initial sequence lookup before running the first backup', async () => {
+    let sequenceCalls = 0
+    const polledSequences: CouchDbSequence[] = []
+    const backupTimes: number[] = []
+    const feed: ChangesFeedClient = {
+      currentSequence: async () => {
+        sequenceCalls += 1
+        return sequenceCalls === 1
+          ? err(new ChangesFeedError('offline'))
+          : ok('available-sequence')
+      },
+      poll: async (since) => {
+        polledSequences.push(since)
+        return err(new ChangesFeedError('offline'))
+      },
+    }
+    const monitor = new CouchDbChangesMonitor(feed, logger)
+    const daemon = createDaemon(monitor, async () => {
+      backupTimes.push(Date.now())
+      return ok(backupResult)
+    })
+
+    const startup = daemon.start()
+    await vi.advanceTimersByTimeAsync(999)
+    const beforeRetry = [...backupTimes]
+    await vi.advanceTimersByTimeAsync(1)
+    await startup
+    await daemon.stop()
+
+    const actual = { beforeRetry, sequenceCalls, polledSequences, backupTimes }
+    expectOutput(actual, {
+      beforeRetry: [],
+      sequenceCalls: 2,
+      polledSequences: ['available-sequence'],
+      backupTimes: [Date.parse('2026-01-01T00:00:01.000Z')],
+    })
+  })
+
   it('reconnects with backoff from the last successful sequence', async () => {
     const requests: CouchDbSequence[] = []
     let pollCount = 0
