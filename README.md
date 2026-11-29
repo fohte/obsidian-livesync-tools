@@ -1,6 +1,6 @@
 # obsidian-livesync-tools
 
-Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data, `backup` for backing up vaults to Git and applying Git changes to CouchDB, and `mcp`.
+Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data and `backup` for backing up vaults to Git and applying Git changes to CouchDB. An `mcp` package is in progress.
 
 This project is not affiliated with or endorsed by Obsidian or the Self-hosted LiveSync project.
 
@@ -45,7 +45,8 @@ Copy `.env.example` to `.env` and replace the example values. Keep credentials a
 | `OCTO_STS_SA_TOKEN_PATH`                                                         | Backup only | Path to the service account token file.                                                                                                 |
 | `BACKUP_DEBOUNCE_MS`                                                             | No          | Daemon change debounce interval in milliseconds; defaults to `300000` (5 minutes).                                                      |
 | `BACKUP_MAX_WAIT_MS`                                                             | No          | Maximum time in milliseconds to wait while changes continue; defaults to `1800000` (30 minutes).                                        |
-| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                             | No          | Optional Sentry reporting settings.                                                                                                     |
+| `SENTRY_DSN`                                                                     | No          | Optional Sentry DSN. Set `SENTRY_ENVIRONMENT` as well when enabling Sentry.                                                             |
+| `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                                           | No          | Optional Sentry environment and release settings. `SENTRY_ENVIRONMENT` is required when `SENTRY_DSN` is set.                            |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | No          | Optional OpenTelemetry exporter settings.                                                                                               |
 
 The backup command requires all variables marked `Backup only`, in addition to the CouchDB and LiveSync settings. The `apply` command requires the CouchDB and LiveSync settings, plus the optional exclusion settings.
@@ -94,6 +95,8 @@ docker run --rm \
   --exclude-author-email backup@example.invalid
 ```
 
+Replace the sample email with the exact author email used by backup commits; the comparison is exact.
+
 Exit code `0` means all eligible changes were applied or already present. Exit code `1` means one or more paths conflicted; other eligible changes may still have been applied. Exit code `2` indicates invalid arguments or configuration, or a Git/CouchDB processing failure. Review reported conflicts before advancing the applied ref.
 
 ## Development
@@ -108,6 +111,10 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm test
 ```
+
+## Contributing
+
+Questions and pull requests are welcome through the repository's GitHub page.
 
 ## License
 
