@@ -13,11 +13,16 @@ const state = vi.hoisted(() => ({
     | {
         $$getReplicator: () => unknown
         putSyncParameters: () => Promise<boolean>
+        getReplicationPBKDF2Salt: (
+          setting: unknown,
+          refresh?: boolean,
+        ) => Promise<Uint8Array>
       }
     | undefined,
   throwAfterEntries: undefined as Error | undefined,
   requireSalt: false,
   syncParamWriteCount: 0,
+  rawGetCount: 0,
 }))
 
 vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
@@ -32,6 +37,10 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
       state.syncParamWriteCount++
       return true
     }
+    async rawGet(): Promise<false> {
+      state.rawGetCount++
+      return false
+    }
     constructor() {
       this.ready = {
         promise: new Promise<void>((resolve) => {
@@ -40,13 +49,21 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
       }
       state.lastInstance = this
     }
-    async getSalt() {
+    async getReplicationPBKDF2Salt(
+      _setting: unknown,
+      _refresh?: boolean,
+    ): Promise<Uint8Array> {
+      void _setting
+      void _refresh
       const stored = await this.putSyncParameters()
       if (!stored) throw new Error('Failed to fetch synchronisation parameters')
+      return new Uint8Array([1])
     }
     async *enumerateAllNormalDocs() {
       state.enumerateCallCount++
-      if (state.requireSalt) await this.getSalt()
+      if (state.requireSalt) {
+        await this.getReplicationPBKDF2Salt({}, false)
+      }
       for (const entry of state.entries) yield entry
       if (state.throwAfterEntries) throw state.throwAfterEntries
     }
@@ -90,6 +107,7 @@ beforeEach(() => {
   state.throwAfterEntries = undefined
   state.requireSalt = false
   state.syncParamWriteCount = 0
+  state.rawGetCount = 0
 })
 
 describe('LivesyncVaultFetcher.fetchAll', () => {
@@ -158,8 +176,12 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
     expect(
       await done
         .catch((error: unknown) => error)
-        .then((error) => [error, state.syncParamWriteCount]),
-    ).toEqual([new Error('Failed to fetch synchronisation parameters'), 0])
+        .then((error) => [error, state.syncParamWriteCount, state.rawGetCount]),
+    ).toEqual([
+      new Error('CouchDB sync parameters do not contain a PBKDF2 salt'),
+      0,
+      1,
+    ])
   })
 
   it('rejects with VaultFetcherTimeoutError when the connection never becomes ready', async () => {

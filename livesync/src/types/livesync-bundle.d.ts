@@ -41,6 +41,10 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
         }
     >
     rawGet<T>(id: string): Promise<false | T>
+    getReplicationPBKDF2Salt(
+      setting: unknown,
+      refresh?: boolean,
+    ): Promise<Uint8Array>
     putSyncParameters(setting: unknown, params: unknown): Promise<boolean>
     put(
       path: string,

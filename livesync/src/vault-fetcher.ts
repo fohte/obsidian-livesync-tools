@@ -54,7 +54,7 @@ export class LivesyncVaultFetcher implements VaultFetcher {
   private readonly dfm: ReturnType<typeof createLivesyncClient>
 
   constructor(config: CouchDbConfig) {
-    this.dfm = createLivesyncClient(config, { readOnly: true })
+    this.dfm = createLivesyncClient(config, { requireExistingSalt: true })
   }
 
   async *fetchAll(): AsyncIterable<VaultFile> {
