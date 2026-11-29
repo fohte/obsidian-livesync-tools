@@ -50,8 +50,10 @@ const COMMIT_AUTHOR_EMAIL = 'obsidian-livesync-backup@users.noreply.github.com'
 
 const authedRepoUrl = (repository: string, token: string): string => {
   const url = new URL(repository)
-  url.username = 'x-access-token'
-  url.password = token
+  if (url.protocol !== 'file:') {
+    url.username = 'x-access-token'
+    url.password = token
+  }
   return url.toString()
 }
 

@@ -10,7 +10,10 @@ import { SafeLogger } from '#logger'
 // SENTRY_DSN set without SENTRY_ENVIRONMENT) — observability is best-effort
 // and must not crash the backup job itself.
 const initResult = Result.fromThrowable(
-  () => initObservabilityIfConfigured(process.env),
+  () =>
+    initObservabilityIfConfigured(process.env, {
+      registerSignalHandlers: false,
+    }),
   () => undefined,
 )()
 

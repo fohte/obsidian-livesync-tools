@@ -19,6 +19,11 @@ const fullEnv = (): Record<string, string> => ({
   EXCLUDE_SECRET_PATTERNS: 'sk-[A-Za-z0-9]+',
 })
 
+const errorOutput = (error: ConfigError) => ({
+  name: error.name,
+  message: error.message,
+})
+
 describe('loadConfig', () => {
   it('parses a complete env into BackupConfig', () => {
     expect(loadConfig(fullEnv())._unsafeUnwrap()).toEqual({
@@ -32,6 +37,10 @@ describe('loadConfig', () => {
         enableChunkSplitterV2: true,
         enableCompression: false,
         handleFilenameCaseSensitive: false,
+      },
+      schedule: {
+        debounceMs: 5 * 60_000,
+        maxWaitMs: 30 * 60_000,
       },
       git: {
         repository: 'https://github.com/example/repo.git',
@@ -58,6 +67,31 @@ describe('loadConfig', () => {
     const cfg = loadConfig(env)._unsafeUnwrap()
     expect(cfg.exclude).toEqual({ paths: [], secretPatterns: [] })
   })
+
+  it('loads configured debounce and maximum wait intervals', () => {
+    expect(
+      loadConfig({
+        ...fullEnv(),
+        BACKUP_DEBOUNCE_MS: '1000',
+        BACKUP_MAX_WAIT_MS: '2500',
+      })._unsafeUnwrap().schedule,
+    ).toEqual({ debounceMs: 1000, maxWaitMs: 2500 })
+  })
+
+  it.each(['0', '-1', '1.5', 'invalid'])(
+    'rejects invalid backup intervals %s',
+    (value) => {
+      const error = loadConfig({
+        ...fullEnv(),
+        BACKUP_DEBOUNCE_MS: value,
+      })._unsafeUnwrapErr()
+
+      expect(errorOutput(error)).toEqual({
+        name: 'ConfigError',
+        message: 'invalid positive integer env: BACKUP_DEBOUNCE_MS',
+      })
+    },
+  )
 
   it.each([
     'COUCHDB_URL',
