@@ -20,6 +20,7 @@ const baseConfig = (): BackupConfig => ({
     enableCompression: false,
     handleFilenameCaseSensitive: false,
   },
+  schedule: { debounceMs: 5 * 60_000, maxWaitMs: 30 * 60_000 },
   git: {
     repository: 'https://github.com/example/repo.git',
     branch: 'main',

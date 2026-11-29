@@ -3,6 +3,10 @@ import { err, ok, type Result } from 'neverthrow'
 
 export interface BackupConfig {
   couchdb: CouchDbConfig
+  schedule: {
+    debounceMs: number
+    maxWaitMs: number
+  }
   git: {
     repository: string
     branch: string
@@ -67,6 +71,20 @@ const optionalList = (env: EnvSource, key: string): string[] => {
     .filter((s) => s.length > 0)
 }
 
+const positiveInteger = (
+  env: EnvSource,
+  key: string,
+  fallback: number,
+): Result<number, ConfigError> => {
+  const value = env[key]
+  if (value === undefined || value === '') return ok(fallback)
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return err(new ConfigError(`invalid positive integer env: ${key}`))
+  }
+  return ok(parsed)
+}
+
 export const loadConfig = (
   env: EnvSource = process.env,
 ): Result<BackupConfig, ConfigError> => {
@@ -79,6 +97,10 @@ export const loadConfig = (
   if (gitBranch.isErr()) return err(gitBranch.error)
   const gitVaultSubdir = required(env, 'GIT_VAULT_SUBDIR')
   if (gitVaultSubdir.isErr()) return err(gitVaultSubdir.error)
+  const debounceMs = positiveInteger(env, 'BACKUP_DEBOUNCE_MS', 5 * 60_000)
+  if (debounceMs.isErr()) return err(debounceMs.error)
+  const maxWaitMs = positiveInteger(env, 'BACKUP_MAX_WAIT_MS', 30 * 60_000)
+  if (maxWaitMs.isErr()) return err(maxWaitMs.error)
   const octoStsUrl = required(env, 'OCTO_STS_URL')
   if (octoStsUrl.isErr()) return err(octoStsUrl.error)
   const octoStsScope = required(env, 'OCTO_STS_SCOPE')
@@ -90,6 +112,10 @@ export const loadConfig = (
 
   return ok({
     ...applyConfig.value,
+    schedule: {
+      debounceMs: debounceMs.value,
+      maxWaitMs: maxWaitMs.value,
+    },
     git: {
       repository: gitRepository.value,
       branch: gitBranch.value,
