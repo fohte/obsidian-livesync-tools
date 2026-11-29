@@ -5,6 +5,7 @@ import { DirectFileManipulator } from '../vendor-dist/direct-file-manipulator.mj
 
 export const createLivesyncClient = (
   config: CouchDbConfig,
+  options: { readonly readOnly?: boolean } = {},
 ): DirectFileManipulator => {
   const dfm = new DirectFileManipulator({
     url: config.url,
@@ -20,6 +21,11 @@ export const createLivesyncClient = (
   // $$getReplicator is a stub in CLI usage. Replacing it avoids detached
   // chunk-fetch callbacks throwing when no replica is configured.
   dfm.$$getReplicator = () => undefined
+  if (options.readOnly === true) {
+    // Missing salt normally makes SyncParamsHandler persist a generated one.
+    // Returning false makes that handler stop before any CouchDB write.
+    dfm.putSyncParameters = () => Promise.resolve(false)
+  }
   return dfm
 }
 

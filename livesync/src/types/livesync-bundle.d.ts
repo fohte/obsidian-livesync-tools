@@ -41,6 +41,7 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
         }
     >
     rawGet<T>(id: string): Promise<false | T>
+    putSyncParameters(setting: unknown, params: unknown): Promise<boolean>
     put(
       path: string,
       data: Blob,
@@ -65,6 +66,7 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
       | {
           path: string
           data: string[]
+          deleted?: boolean
           /** "plain" for UTF-8 text, "newnote" for base64-encoded binary. */
           type?: string
         }
