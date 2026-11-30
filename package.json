@@ -6,7 +6,7 @@
     "livesync",
     "mcp"
   ],
-  "packageManager": "pnpm@12.4.1",
+  "packageManager": "pnpm@12.7.0",
   "type": "module",
   "scripts": {
     "lint": "eslint .",
@@ -19,11 +19,11 @@
     "build": "pnpm run build:vendor && pnpm run build:app && pnpm --filter mcp build"
   },
   "devDependencies": {
-    "@commitlint/cli": "21.2.2",
+    "@commitlint/cli": "21.2.3",
     "@fohte/eslint-config": "0.5.1",
     "@tsconfig/node-lts": "24.0.1",
     "@tsconfig/strictest": "2.0.8",
-    "@types/node": "24.13.6",
+    "@types/node": "24.19.0",
     "@types/pouchdb": "6.4.2",
     "concurrently": "10.0.5",
     "esbuild": "0.28.2",
@@ -38,11 +38,11 @@
     "pouchdb-merge": "9.0.0",
     "pouchdb-replication": "9.0.0",
     "pouchdb-utils": "9.0.0",
-    "prettier": "3.9.8",
+    "prettier": "3.9.9",
     "transform-pouch": "2.0.0",
     "typescript": "6.0.3",
-    "@ninoseki/eslint-plugin-neverthrow": "0.3.1",
+    "@ninoseki/eslint-plugin-neverthrow": "0.3.2",
     "vitest": "4.1.11",
-    "knip": "6.37.0"
+    "knip": "6.38.0"
   }
 }

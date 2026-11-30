@@ -1,23 +1,21 @@
 # Changes here will be overwritten by Copier
-_commit: v0.11.7
+_commit: v0.11.16
 _src_path: https://github.com/fohte/generic-boilerplate
-description: '@fohte''s personal backup and read-only MCP server for Obsidian vaults synced with Self-hosted LiveSync'
-error_tracking: true
+description: '@fohte''s personal backup and read-only MCP server for Obsidian vaults
+    synced with Self-hosted LiveSync'
 is_public: true
-is_web_app: false
+monorepo_node_workspace: true
+pr_title_check: false
 project_name: obsidian-livesync-tools
 repo_id: '1241203999'
 repo_language: en
-storybook: false
-monorepo_node_workspace: true
 subpackages:
-  - name: backup
+-   name: backup
     type: node
-  - name: livesync
+-   name: livesync
     type: node
-  - name: mcp
+-   name: mcp
     type: node
     web_app: true
 type: base
 use_release_please: false
-vrt: false
