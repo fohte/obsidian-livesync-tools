@@ -4,6 +4,15 @@ export type { ContentScanResult, ExcludeFilterOptions } from '#exclude'
 export { ExcludeFilter } from '#exclude'
 export { createLivesyncClient } from '#livesync-client'
 export { waitForLivesyncReady } from '#ready'
+export type {
+  LivesyncVaultState,
+  LivesyncWriterOperation,
+} from '#revision-writer'
+export {
+  LivesyncRevisionConflictError,
+  LivesyncRevisionWriter,
+  LivesyncRevisionWriterError,
+} from '#revision-writer'
 export type { VaultFetcher, VaultFile } from '#vault-fetcher'
 export {
   LivesyncVaultFetcher,

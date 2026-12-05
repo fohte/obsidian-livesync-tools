@@ -1,481 +1,386 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { err, ok } from 'neverthrow'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ApplyStore, VaultState } from '#apply'
+const state = vi.hoisted(
+  (): {
+    readResult: 'success' | 'connect' | 'error' | 'readiness-error'
+    readRevisionResult: 'success' | 'error'
+    putResult: 'success' | 'conflict' | 'error'
+    deleteResult: 'success' | 'conflict' | 'error'
+    closeResult: 'success' | 'error'
+  } => ({
+    readResult: 'success',
+    readRevisionResult: 'success',
+    putResult: 'success',
+    deleteResult: 'success',
+    closeResult: 'success',
+  }),
+)
 
-interface FakeEntry {
-  readonly ctime?: number
-  readonly data: string[]
-  readonly type: string
-  readonly _rev: string
-}
-
-interface TestState {
-  resolveReady: (() => void) | undefined
-  entry: false | FakeEntry
-  getByIdError: (Error & { readonly status: number }) | undefined
-  rawEntry: false | { readonly _rev?: string; readonly ctime?: number }
-  databaseRevision: string | undefined
-  advanceBeforeMetadataPut: boolean
-  advanceBeforeDelete: boolean
-  databasePut:
-    | {
-        readonly id: string
-        readonly revision: string | undefined
-        readonly force: boolean
-      }
-    | undefined
-  databaseDelete:
-    { readonly id: string; readonly revision: string | undefined } | undefined
-  readIds: string[]
-  rawReadIds: string[]
-  put:
-    | {
-        readonly path: string
-        readonly type: string
-        readonly blobType: string
-        readonly bytes: number[]
-        readonly ctime: number
-      }
-    | undefined
-}
-
-const state = vi.hoisted<TestState>(() => ({
-  resolveReady: undefined,
-  entry: false,
-  getByIdError: undefined,
-  rawEntry: false,
-  databaseRevision: undefined,
-  advanceBeforeMetadataPut: false,
-  advanceBeforeDelete: false,
-  databasePut: undefined,
-  databaseDelete: undefined,
-  readIds: [],
-  rawReadIds: [],
-  put: undefined,
-}))
-
-vi.mock('livesync/livesync-client', () => {
-  class DirectFileManipulator {
-    readonly ready: { promise: Promise<void> }
-    private readonly obfuscatePassphrase: string | undefined
-    private readonly handleFilenameCaseSensitive: boolean
-    readonly liveSyncLocalDB = {
-      localDatabase: {
-        put: (
-          doc: { readonly _id: string; readonly _rev?: string },
-          options?: { readonly force?: boolean },
-        ) => {
-          state.databasePut = {
-            id: doc._id,
-            revision: doc._rev,
-            force: options?.force ?? false,
-          }
-          if (state.advanceBeforeMetadataPut) {
-            state.databaseRevision = 'raced-revision'
-            state.advanceBeforeMetadataPut = false
-          }
-          if (doc._rev !== state.databaseRevision) {
-            return Promise.reject(
-              Object.assign(new Error('revision changed'), { status: 409 }),
-            )
-          }
-          state.databaseRevision = 'written-revision'
-          return Promise.resolve({ ok: true })
-        },
-      },
-      deleteDBEntry: (path: string, options?: { readonly rev?: string }) => {
-        state.databaseDelete = {
-          id: this.path2idSync(path),
-          revision: options?.rev,
-        }
-        if (state.advanceBeforeDelete) {
-          state.databaseRevision = 'raced-revision'
-          state.advanceBeforeDelete = false
-        }
-        if (options?.rev !== state.databaseRevision) {
-          return Promise.reject(
-            Object.assign(new Error('revision changed'), { status: 409 }),
-          )
-        }
-        state.databaseRevision = 'deleted-revision'
-        return Promise.resolve(true)
-      },
+vi.mock('livesync/revision-writer', () => {
+  class LivesyncRevisionWriterError extends Error {
+    constructor(
+      message: string,
+      readonly path: string | undefined,
+      readonly operation:
+        'connect' | 'read' | 'revision_check' | 'write' | 'delete' | 'close',
+      cause: unknown,
+    ) {
+      super(message, { cause })
+      this.name = new.target.name
     }
-    $$getReplicator: () => unknown = () => {
-      throw new Error('Method not implemented.')
-    }
+  }
 
-    constructor(options: {
-      readonly obfuscatePassphrase: string | undefined
-      readonly handleFilenameCaseSensitive: boolean
-    }) {
-      this.obfuscatePassphrase = options.obfuscatePassphrase
-      this.handleFilenameCaseSensitive = options.handleFilenameCaseSensitive
-      this.ready = {
-        promise: new Promise<void>((resolve) => {
-          state.resolveReady = resolve
-        }),
-      }
-    }
-
-    async path2id(path: string) {
-      return this.path2idSync(path)
-    }
-
-    private path2idSync(path: string) {
-      const normalizedPath = this.handleFilenameCaseSensitive
-        ? path
-        : path.toLowerCase()
-      return this.obfuscatePassphrase === undefined
-        ? normalizedPath
-        : `obfuscated:${normalizedPath}`
-    }
-
-    getById(id: string) {
-      state.readIds.push(id)
-      if (state.getByIdError !== undefined) {
-        return Promise.reject(state.getByIdError)
-      }
-      return Promise.resolve(state.entry)
-    }
-
-    async rawGet(id: string) {
-      state.rawReadIds.push(id)
-      return state.rawEntry
-    }
-
-    async put(path: string, blob: Blob, info: { ctime: number }, type: string) {
-      const revision = state.databaseRevision
-      await this.liveSyncLocalDB.localDatabase.put(
-        {
-          _id: this.path2idSync(path),
-          ...(revision === undefined ? {} : { _rev: revision }),
-        },
-        { force: true },
-      )
-      state.put = {
+  class LivesyncRevisionConflictError extends LivesyncRevisionWriterError {
+    constructor(path: string, operation: 'write' | 'delete') {
+      super(
+        'LiveSync file revision changed',
         path,
-        type,
-        blobType: blob.type,
-        bytes: [...new Uint8Array(await blob.arrayBuffer())],
-        ctime: info.ctime,
+        operation,
+        new Error('revision changed'),
+      )
+    }
+  }
+
+  class LivesyncRevisionWriter {
+    async read(path: string) {
+      if (state.readResult === 'connect') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'connection unavailable',
+            path,
+            'connect',
+            new Error('readiness timeout'),
+          ),
+        )
       }
-      return true
+      if (state.readResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'failed to read a LiveSync file',
+            path,
+            'read',
+            new Error('read unavailable'),
+          ),
+        )
+      }
+      if (state.readResult === 'readiness-error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'failed to read a LiveSync file',
+            path,
+            'read',
+            new Error('dependency diagnostic'),
+          ),
+        )
+      }
+      return ok({ content: undefined, rev: undefined })
     }
 
-    async delete() {
-      return true
+    async readRevision(path: string) {
+      if (state.readRevisionResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'read revision failed',
+            path,
+            'revision_check',
+            new Error('revision unavailable'),
+          ),
+        )
+      }
+      return ok(undefined)
     }
 
-    async close() {}
+    async put(path: string) {
+      if (state.putResult === 'conflict') {
+        return err(new LivesyncRevisionConflictError(path, 'write'))
+      }
+      if (state.putResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'write failed',
+            path,
+            'write',
+            new Error('write unavailable'),
+          ),
+        )
+      }
+      return ok(true)
+    }
+
+    async delete(path: string) {
+      if (state.deleteResult === 'conflict') {
+        return err(new LivesyncRevisionConflictError(path, 'delete'))
+      }
+      if (state.deleteResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'delete failed',
+            path,
+            'delete',
+            new Error('delete unavailable'),
+          ),
+        )
+      }
+      return ok(true)
+    }
+
+    async close() {
+      if (state.closeResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'close failed',
+            undefined,
+            'close',
+            new Error('close unavailable'),
+          ),
+        )
+      }
+      return ok(undefined)
+    }
   }
-  return {
-    createLivesyncClient: (options: {
-      readonly obfuscatePassphrase: string | undefined
-      readonly handleFilenameCaseSensitive: boolean
-    }) => new DirectFileManipulator(options),
-  }
+
+  return { LivesyncRevisionConflictError, LivesyncRevisionWriter }
 })
 
 const { LivesyncApplyStore } = await import('#apply-vault')
 
+beforeEach(() => {
+  state.readResult = 'success'
+  state.readRevisionResult = 'success'
+  state.putResult = 'success'
+  state.deleteResult = 'success'
+  state.closeResult = 'success'
+})
+
 const couchdbConfig = () => ({
-  url: 'http://db.example.invalid:5984',
-  username: 'u',
-  password: 'pw',
+  url: 'http://couchdb.example.test:5984',
+  username: 'test-user',
+  password: 'placeholder',
   database: 'test-vault',
-  passphrase: 'phrase',
-  obfuscatePassphrase: 'phrase',
+  passphrase: 'test-passphrase',
+  obfuscatePassphrase: 'test-obfuscation-key',
   enableChunkSplitterV2: true,
   enableCompression: false,
   handleFilenameCaseSensitive: false,
 })
 
-const snapshotPut = (result: boolean) => ({
-  result,
-  status: state.put === undefined ? 'not-written' : 'written',
-  put: state.put,
-  databasePut: state.databasePut,
-})
-
-const snapshotWriteConflict = (result: boolean) => ({
-  result,
-  databaseRevision: state.databaseRevision,
-  databasePut: state.databasePut,
-  put: state.put,
-})
-
-const snapshotDeleteConflict = (result: boolean) => ({
-  result,
-  databaseRevision: state.databaseRevision,
-  databaseDelete: state.databaseDelete,
-})
-
-const snapshotReadyTimeout = <T>(
-  beforeTimeout: 'pending' | 'settled',
-  result: T,
-) => ({ beforeTimeout, result })
-
-const snapshotMissingDocument = async (store: ApplyStore) => ({
-  state: (await store.read('notes/new.md'))._unsafeUnwrap(),
-  revision: (await store.readRevision('notes/new.md'))._unsafeUnwrap(),
-})
-
-const snapshotPathOperations = (
-  readResult: VaultState,
-  writeResult: boolean,
-  deleteResult: boolean,
-) => ({
-  readResult,
-  readIds: state.readIds,
-  rawReadIds: state.rawReadIds,
-  writeResult,
-  writtenDocument: state.put,
-  databasePut: state.databasePut,
-  deleteResult,
-  databaseDelete: state.databaseDelete,
-})
-
-beforeEach(() => {
-  state.resolveReady = undefined
-  state.entry = false
-  state.getByIdError = undefined
-  state.rawEntry = false
-  state.databaseRevision = undefined
-  state.advanceBeforeMetadataPut = false
-  state.advanceBeforeDelete = false
-  state.databasePut = undefined
-  state.databaseDelete = undefined
-  state.readIds = []
-  state.rawReadIds = []
-  state.put = undefined
-})
-
-afterEach(() => {
-  vi.useRealTimers()
-})
-
 describe('LivesyncApplyStore', () => {
-  it('waits up to 120 seconds for CouchDB to become ready', async () => {
-    vi.useFakeTimers()
+  it('maps a write revision conflict to an apply retry', async () => {
+    state.putResult = 'conflict'
     const store = new LivesyncApplyStore(couchdbConfig())
-    const resultPromise = store.read('notes/timeout.md')
+    const result = await store.put(
+      'notes/example.md',
+      Buffer.from('content'),
+      'expected-revision',
+    )
 
-    await vi.advanceTimersByTimeAsync(119_999)
-    const beforeTimeout = await Promise.race([
-      resultPromise.then(() => 'settled' as const),
-      Promise.resolve('pending' as const),
-    ])
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({ kind: 'err' as const, name: error.name }),
+    )
+    expect(summary).toEqual({ kind: 'ok', value: false })
+  })
 
-    await vi.advanceTimersByTimeAsync(1)
-    const result = await resultPromise
+  it('maps a delete revision conflict to an apply retry', async () => {
+    state.deleteResult = 'conflict'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.delete('notes/example.md', 'expected-revision')
+
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({ kind: 'err' as const, name: error.name }),
+    )
+    expect(summary).toEqual({ kind: 'ok', value: false })
+  })
+
+  it('maps an ordinary write error to LivesyncWriteError with its cause', async () => {
+    state.putResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.put(
+      'notes/example.md',
+      Buffer.from('content'),
+      'expected-revision',
+    )
+
     const summary = result.match(
       (value) => ({ kind: 'ok' as const, value }),
       (error) => ({
-        kind: 'error' as const,
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
+    )
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncWriteError',
+      message: 'failed to update a LiveSync file',
+      context: { path: 'notes/example.md', operation: 'write' },
+      originalCause: { name: 'Error', message: 'write unavailable' },
+    })
+  })
+
+  it('maps an ordinary delete error to LivesyncWriteError with its cause', async () => {
+    state.deleteResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.delete('notes/example.md', 'expected-revision')
+
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
+    )
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncWriteError',
+      message: 'failed to update a LiveSync file',
+      context: { path: 'notes/example.md', operation: 'delete' },
+      originalCause: { name: 'Error', message: 'delete unavailable' },
+    })
+  })
+
+  it('preserves connect context when the writer readiness wait times out', async () => {
+    state.readResult = 'connect'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.read('notes/unavailable.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
         name: error.name,
         message: error.message,
         context: error.context,
       }),
     )
 
-    expect(snapshotReadyTimeout(beforeTimeout, summary)).toEqual({
-      beforeTimeout: 'pending',
-      result: {
-        kind: 'error',
-        name: 'ApplyError',
-        message: 'failed to read a LiveSync file',
-        context: { path: 'notes/timeout.md', operation: 'read' },
-      },
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'connection unavailable',
+      context: { path: 'notes/unavailable.md', operation: 'connect' },
     })
   })
 
-  it('decodes binary entries and preserves the revision from the same entry', async () => {
-    state.entry = {
-      data: [Buffer.from([0, 255, 16]).toString('base64')],
-      type: 'newnote',
-      _rev: '3-test-revision',
-      ctime: 123,
-    }
-    state.rawEntry = { _rev: '3-test-revision', ctime: 123 }
+  it('maps ordinary read errors to LivesyncReadError with their cause', async () => {
+    state.readResult = 'error'
     const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-
-    const result = await store.read('files/picture.bin')
-
-    expect(result._unsafeUnwrap()).toEqual({
-      content: Buffer.from([0, 255, 16]),
-      rev: '3-test-revision',
-      ctime: 123,
-    })
-  })
-
-  it('treats a CouchDB 404 as a missing vault document', async () => {
-    state.getByIdError = Object.assign(new Error('missing document'), {
-      status: 404,
-    })
-    const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-
-    expect(await snapshotMissingDocument(store)).toEqual({
-      state: { content: undefined, rev: undefined },
-      revision: undefined,
-    })
-  })
-
-  it('stores valid UTF-8 JSON as plain text so backup masking can inspect it', async () => {
-    const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-    state.databaseRevision = '3-test-revision'
-    const content = Buffer.from('{"token":"redacted"}')
-
-    const result = await store.put(
-      'settings.json',
-      content,
-      '3-test-revision',
-      123,
+    const result = await store.read('notes/unavailable.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
     )
 
-    expect(snapshotPut(result._unsafeUnwrap())).toEqual({
-      result: true,
-      status: 'written',
-      put: {
-        path: 'settings.json',
-        type: 'plain',
-        blobType: 'text/plain',
-        bytes: [...content],
-        ctime: 123,
-      },
-      databasePut: {
-        id: 'obfuscated:settings.json',
-        revision: '3-test-revision',
-        force: false,
-      },
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncReadError',
+      message: 'failed to read a LiveSync file',
+      context: { path: 'notes/unavailable.md', operation: 'read' },
+      originalCause: { name: 'Error', message: 'read unavailable' },
     })
   })
 
-  it('keeps a concurrent metadata update when it races with a write', async () => {
+  it('keeps readiness rejection details out of the apply read error message', async () => {
+    state.readResult = 'readiness-error'
     const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-    state.databaseRevision = 'checked-revision'
-    state.advanceBeforeMetadataPut = true
-
-    const result = await store.put(
-      'notes/raced.md',
-      Buffer.from('pushed'),
-      'checked-revision',
-      123,
+    const result = await store.read('notes/unavailable.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
     )
 
-    expect(snapshotWriteConflict(result._unsafeUnwrap())).toEqual({
-      result: false,
-      databaseRevision: 'raced-revision',
-      databasePut: {
-        id: 'obfuscated:notes/raced.md',
-        revision: 'checked-revision',
-        force: false,
-      },
-      put: undefined,
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncReadError',
+      message: 'failed to read a LiveSync file',
+      context: { path: 'notes/unavailable.md', operation: 'read' },
+      originalCause: { name: 'Error', message: 'dependency diagnostic' },
     })
   })
 
-  it('keeps a concurrent creation when it races with a new file write', async () => {
+  it('maps readRevision errors to the revision check context', async () => {
+    state.readRevisionResult = 'error'
     const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-    state.advanceBeforeMetadataPut = true
-
-    const result = await store.put(
-      'notes/new.md',
-      Buffer.from('pushed'),
-      undefined,
-      123,
+    const result = await store.readRevision('notes/example.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+      }),
     )
 
-    expect(snapshotWriteConflict(result._unsafeUnwrap())).toEqual({
-      result: false,
-      databaseRevision: 'raced-revision',
-      databasePut: {
-        id: 'obfuscated:notes/new.md',
-        revision: undefined,
-        force: false,
-      },
-      put: undefined,
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'failed to read a LiveSync revision',
+      context: { path: 'notes/example.md', operation: 'revision_check' },
     })
   })
 
-  it('keeps a concurrent metadata update when it races with a deletion', async () => {
+  it('maps close errors to the close context', async () => {
+    state.closeResult = 'error'
     const store = new LivesyncApplyStore(couchdbConfig())
-    state.resolveReady?.()
-    state.databaseRevision = 'checked-revision'
-    state.advanceBeforeDelete = true
-
-    const result = await store.delete('notes/raced.md', 'checked-revision')
-
-    expect(snapshotDeleteConflict(result._unsafeUnwrap())).toEqual({
-      result: false,
-      databaseRevision: 'raced-revision',
-      databaseDelete: {
-        id: 'obfuscated:notes/raced.md',
-        revision: 'checked-revision',
-      },
-    })
-  })
-
-  it('uses lowercased plain document IDs for reads, writes, and deletes without path obfuscation', async () => {
-    state.entry = {
-      data: [Buffer.from('existing').toString('base64')],
-      type: 'newnote',
-      _rev: '3-current-revision',
-      ctime: 123,
-    }
-    state.rawEntry = { _rev: '3-current-revision', ctime: 123 }
-    state.databaseRevision = '3-current-revision'
-    const config = { ...couchdbConfig(), obfuscatePassphrase: undefined }
-    const store = new LivesyncApplyStore(config)
-    state.resolveReady?.()
-    const path = 'Notes/MixedCase.md'
-
-    const readResult = (await store.read(path))._unsafeUnwrap()
-    const writeResult = await store.put(
-      path,
-      Buffer.from('updated'),
-      '3-current-revision',
-      123,
+    const result = await store.close()
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+      }),
     )
-    const deleteResult = await store.delete(path, 'written-revision')
 
-    expect(
-      snapshotPathOperations(
-        readResult,
-        writeResult._unsafeUnwrap(),
-        deleteResult._unsafeUnwrap(),
-      ),
-    ).toEqual({
-      readResult: {
-        content: Buffer.from('existing'),
-        rev: '3-current-revision',
-        ctime: 123,
-      },
-      readIds: ['notes/mixedcase.md'],
-      rawReadIds: ['notes/mixedcase.md'],
-      writeResult: true,
-      writtenDocument: {
-        path,
-        type: 'plain',
-        blobType: 'text/plain',
-        bytes: [...Buffer.from('updated')],
-        ctime: 123,
-      },
-      databasePut: {
-        id: 'notes/mixedcase.md',
-        revision: '3-current-revision',
-        force: false,
-      },
-      deleteResult: true,
-      databaseDelete: {
-        id: 'notes/mixedcase.md',
-        revision: 'written-revision',
-      },
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'failed to close the LiveSync connection',
+      context: { operation: 'close' },
     })
   })
 })

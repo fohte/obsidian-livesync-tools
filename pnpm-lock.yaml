@@ -268,6 +268,9 @@ importers:
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
+      neverthrow:
+        specifier: 8.2.0
+        version: 8.2.0
     devDependencies:
       diff-match-patch:
         specifier: 1.0.5
