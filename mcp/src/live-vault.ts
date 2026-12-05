@@ -3,6 +3,7 @@ import {
   createLivesyncClient,
   waitForLivesyncReady,
 } from 'livesync'
+import { isMissingDocumentError } from 'livesync/http-error'
 import {
   err,
   ok,
@@ -80,12 +81,6 @@ type RefreshOutcome = 'present' | 'missing'
 
 const toError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error('LiveSync operation failed')
-
-const isMissingDocumentError = (cause: unknown): boolean =>
-  typeof cause === 'object' &&
-  cause !== null &&
-  'status' in cause &&
-  cause.status === 404
 
 export class LiveVaultIndex {
   private readonly dfm: LiveVaultClient
@@ -167,9 +162,6 @@ export class LiveVaultIndex {
           this.logger.error('mcp_index_initial_id_failed', {
             kind: classifyErrorKind(error),
           })
-          if (isMarkdownPath(path)) {
-            this.index.upsert(path, file.data.join(''))
-          }
           return undefined
         },
       )

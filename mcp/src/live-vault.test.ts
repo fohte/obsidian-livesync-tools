@@ -191,64 +191,7 @@ describe('LiveVaultIndex', () => {
           url: 'obsidian://open?file=Journal%2FAvailable.md',
           tags: [],
         },
-        {
-          id: 'Journal/Unresolved.md',
-          title: 'Unresolved',
-          url: 'obsidian://open?file=Journal%2FUnresolved.md',
-          tags: [],
-        },
       ],
-      unresolved: {
-        id: 'Journal/Unresolved.md',
-        path: 'Journal/Unresolved.md',
-        title: 'Unresolved',
-        url: 'obsidian://open?file=Journal%2FUnresolved.md',
-        text: 'This note has no resolvable id.',
-        snippetSource: 'This note has no resolvable id.',
-        tags: [],
-      },
-      errors: [['mcp_index_initial_id_failed', { kind: 'not_found' }]],
-    })
-  })
-
-  it('removes an enumerated fallback when a queued change has no document', async () => {
-    const unresolvedFile: VaultFile = {
-      path: 'Journal/Unresolved.md',
-      type: 'plain',
-      data: ['This note has no resolvable id.'],
-    }
-    const database = new FakeChangesDatabase()
-    const client = new FakeLivesyncClient(database, [unresolvedFile])
-    client.path2idErrors.set(
-      unresolvedFile.path,
-      Object.assign(new Error('missing path mapping'), { name: 'not_found' }),
-    )
-    client.enumerationPause = () => {
-      database.feed?.emitChange({
-        id: 'unresolved-document-id',
-        seq: 42,
-        doc: { path: unresolvedFile.path },
-      })
-      return Promise.resolve()
-    }
-    const logger = {
-      info: vi.fn(),
-      error: vi.fn(),
-    }
-    const index = new VaultIndex({ paths: [], secretPatterns: [] })
-    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
-
-    const start = await vault.start()
-    const output = (): unknown => ({
-      started: start.isOk(),
-      notes: index.listNotes(),
-      unresolved: index.fetch(unresolvedFile.path),
-      errors: logger.error.mock.calls,
-    })
-
-    expect(output()).toEqual({
-      started: true,
-      notes: [],
       unresolved: undefined,
       errors: [['mcp_index_initial_id_failed', { kind: 'not_found' }]],
     })
@@ -260,21 +203,36 @@ describe('LiveVaultIndex', () => {
       type: 'plain',
       data: ['This note cannot be re-fetched.'],
     }
+    const temporarilyUnavailableFile: VaultFile = {
+      path: 'Journal/TemporarilyUnavailable.md',
+      type: 'plain',
+      data: ['This note has a temporary read failure.'],
+    }
     const availableFile: VaultFile = {
       path: 'Journal/Available.md',
       type: 'plain',
       data: ['This note remains indexed.'],
     }
     const failedId = 'f%3Aderived-unavailable'
+    const temporarilyUnavailableId = 'f%3Aderived-temporary'
     const database = new FakeChangesDatabase()
     const client = new FakeLivesyncClient(database, [
       unavailableFile,
+      temporarilyUnavailableFile,
       availableFile,
     ])
     client.pathIds.set(unavailableFile.path, failedId)
+    client.pathIds.set(
+      temporarilyUnavailableFile.path,
+      temporarilyUnavailableId,
+    )
     client.getByIdErrors.set(
       failedId,
       Object.assign(new Error('missing document'), { status: 404 }),
+    )
+    client.getByIdErrors.set(
+      temporarilyUnavailableId,
+      Object.assign(new Error('temporary read failure'), { status: 503 }),
     )
     client.enumerationDelayMs = 25
     const logger = {
@@ -289,6 +247,10 @@ describe('LiveVaultIndex', () => {
       started: start.isOk(),
       notes: index.listNotes(),
       unavailable: index.fetch(unavailableFile.path),
+      temporarilyUnavailable: {
+        text: index.fetch(temporarilyUnavailableFile.path)?.text,
+        rev: index.fetch(temporarilyUnavailableFile.path)?.rev,
+      },
       errors: logger.error.mock.calls,
     })
 
@@ -299,6 +261,12 @@ describe('LiveVaultIndex', () => {
           id: 'Journal/Available.md',
           title: 'Available',
           url: 'obsidian://open?file=Journal%2FAvailable.md',
+          tags: [],
+        },
+        {
+          id: 'Journal/TemporarilyUnavailable.md',
+          title: 'TemporarilyUnavailable',
+          url: 'obsidian://open?file=Journal%2FTemporarilyUnavailable.md',
           tags: [],
         },
         {
@@ -317,7 +285,14 @@ describe('LiveVaultIndex', () => {
         snippetSource: 'This note cannot be re-fetched.',
         tags: [],
       },
-      errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
+      temporarilyUnavailable: {
+        text: 'This note has a temporary read failure.',
+        rev: undefined,
+      },
+      errors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'not_found' }],
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+      ],
     })
   })
 
@@ -515,6 +490,54 @@ describe('LiveVaultIndex', () => {
       notes: [],
       fetched: undefined,
       errors: [],
+    })
+    await vault.close()
+  })
+
+  it('keeps an indexed note after a non-404 refresh rejection', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Stable.md',
+      type: 'plain',
+      data: ['The indexed note remains available.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+    const start = await vault.start()
+
+    client.getByIdErrors.set(
+      file.path,
+      Object.assign(new Error('temporary read failure'), { status: 503 }),
+    )
+    database.feed?.emitChange({ id: file.path, seq: 42 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const output = (): unknown => ({
+      started: start.isOk(),
+      notes: index.listNotes(),
+      text: index.fetch(file.path)?.text,
+      rev: index.fetch(file.path)?.rev,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      notes: [
+        {
+          id: 'Journal/Stable.md',
+          title: 'Stable',
+          url: 'obsidian://open?file=Journal%2FStable.md',
+          tags: [],
+        },
+      ],
+      text: 'The indexed note remains available.',
+      rev: '1-test',
+      errors: [['mcp_index_change_failed', { kind: 'error' }]],
     })
     await vault.close()
   })

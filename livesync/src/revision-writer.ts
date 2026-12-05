@@ -5,6 +5,7 @@ import { err, ok, type Result, ResultAsync } from 'neverthrow'
 
 import type { CouchDbConfig } from '#config'
 import { BoundaryError } from '#errors'
+import { hasHttpStatus, isMissingDocumentError } from '#http-error'
 import { waitForLivesyncReady } from '#ready'
 
 const READY_TIMEOUT_MS = 120_000
@@ -65,15 +66,6 @@ export class LivesyncRevisionConflictError extends LivesyncRevisionWriterError {
 // The backup reader only scans UTF-8 text entries for configured secrets.
 const isPlainTextContent = (content: Buffer): boolean =>
   !content.includes(0) && isUtf8(content)
-
-const hasHttpStatus = (cause: unknown, status: number): boolean =>
-  typeof cause === 'object' &&
-  cause !== null &&
-  'status' in cause &&
-  cause.status === status
-
-const isMissingDocumentError = (cause: unknown): boolean =>
-  hasHttpStatus(cause, 404)
 
 const createWriterError = (
   cause: unknown,
