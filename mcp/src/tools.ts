@@ -31,6 +31,10 @@ const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
     'revision_conflict',
     'Revision conflict. Fetch the latest note revision and retry.',
   ],
+  [
+    'revision_unavailable',
+    'Note revision is unavailable. Retry after LiveSync refreshes the note.',
+  ],
   ['secret_pattern', 'The note matches a configured secret pattern.'],
   ['nul_character', 'The note contains an unsupported NUL character.'],
   ['invalid_utf8', 'The note is not valid UTF-8 text.'],
@@ -94,13 +98,14 @@ export const createMcpServer = (
   server.registerTool(
     'fetch',
     {
-      description: 'Fetch a complete note by the ID returned from search.',
+      description:
+        'Fetch a complete note and its revision, when available, by the ID returned from search.',
       inputSchema: { id: z.string().min(1) },
       outputSchema: {
         id: z.string(),
         title: z.string(),
         text: z.string(),
-        rev: z.string(),
+        rev: z.string().optional(),
         url: z.string(),
         metadata: z.object({ path: z.string(), tags: z.array(z.string()) }),
       },
@@ -118,7 +123,7 @@ export const createMcpServer = (
         id: note.id,
         title: note.title,
         text: note.text,
-        rev: note.rev,
+        ...(note.rev === undefined ? {} : { rev: note.rev }),
         url: note.url,
         metadata: { path: note.path, tags: note.tags },
       })

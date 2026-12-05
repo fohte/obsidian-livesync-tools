@@ -9,7 +9,7 @@ export interface IndexedNote {
   readonly title: string
   readonly url: string
   readonly text: string
-  readonly rev: string
+  readonly rev?: string
   readonly snippetSource: string
   readonly tags: readonly string[]
 }
@@ -50,15 +50,16 @@ const countOccurrences = (content: string, term: string): number => {
 
 export class VaultIndex {
   private readonly notes = new Map<string, IndexedNote>()
+  private readonly pathsByCaseFoldedPath = new Map<string, Set<string>>()
   private readonly filter: ExcludeFilter
 
   constructor(exclude: ExcludeConfig) {
     this.filter = new ExcludeFilter(exclude)
   }
 
-  upsert(path: string, content: string, rev: string): void {
+  upsert(path: string, content: string, rev?: string): void {
     if (!isMarkdownPath(path) || this.filter.isPathExcluded(path)) {
-      this.notes.delete(path)
+      this.delete(path)
       return
     }
     const safeContent = this.filter.scanContent(content).content
@@ -69,14 +70,23 @@ export class VaultIndex {
       title: parsed.title,
       url: createNoteUrl(path),
       text: safeContent,
-      rev,
+      ...(rev === undefined ? {} : { rev }),
       snippetSource: parsed.body,
       tags: parsed.tags,
     })
+    const foldedPath = path.toLowerCase()
+    const paths =
+      this.pathsByCaseFoldedPath.get(foldedPath) ?? new Set<string>()
+    paths.add(path)
+    this.pathsByCaseFoldedPath.set(foldedPath, paths)
   }
 
   delete(path: string): void {
-    this.notes.delete(path)
+    if (!this.notes.delete(path)) return
+    const foldedPath = path.toLowerCase()
+    const paths = this.pathsByCaseFoldedPath.get(foldedPath)
+    paths?.delete(path)
+    if (paths?.size === 0) this.pathsByCaseFoldedPath.delete(foldedPath)
   }
 
   search(query: string, limit = 10): readonly SearchResult[] {
@@ -121,6 +131,20 @@ export class VaultIndex {
 
   fetch(id: string): IndexedNote | undefined {
     return this.notes.get(id)
+  }
+
+  findByPath(
+    path: string,
+    handleFilenameCaseSensitive: boolean,
+  ): IndexedNote | undefined {
+    if (handleFilenameCaseSensitive) return this.fetch(path)
+    const paths = this.pathsByCaseFoldedPath.get(path.toLowerCase())
+    if (paths === undefined) return undefined
+    for (const indexedPath of paths) {
+      const note = this.notes.get(indexedPath)
+      if (note !== undefined) return note
+    }
+    return undefined
   }
 
   listNotes(offset = 0, limit = 100): readonly ListedNote[] {

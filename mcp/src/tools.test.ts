@@ -11,6 +11,10 @@ describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
     index.upsert('Inbox/Idea.md', 'A note about a small garden.', '1-test')
+    index.upsert(
+      'Inbox/Unversioned.md',
+      'An enumerated note without a revision.',
+    )
     const server = createMcpServer(index)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
     const [clientTransport, serverTransport] =
@@ -27,6 +31,10 @@ describe('MCP tools', () => {
       name: 'fetch',
       arguments: { id: 'Inbox/Idea.md' },
     })
+    const fallbackFetch = await client.callTool({
+      name: 'fetch',
+      arguments: { id: 'Inbox/Unversioned.md' },
+    })
     const notes = await client.callTool({
       name: 'list_notes',
       arguments: { offset: 0, limit: 100 },
@@ -40,6 +48,7 @@ describe('MCP tools', () => {
       })),
       search,
       fetch,
+      fallbackFetch,
       notes,
       tags,
     })
@@ -101,6 +110,27 @@ describe('MCP tools', () => {
           metadata: { path: 'Inbox/Idea.md', tags: [] },
         },
       },
+      fallbackFetch: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              id: 'Inbox/Unversioned.md',
+              title: 'Unversioned',
+              text: 'An enumerated note without a revision.',
+              url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+              metadata: { path: 'Inbox/Unversioned.md', tags: [] },
+            }),
+          },
+        ],
+        structuredContent: {
+          id: 'Inbox/Unversioned.md',
+          title: 'Unversioned',
+          text: 'An enumerated note without a revision.',
+          url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+          metadata: { path: 'Inbox/Unversioned.md', tags: [] },
+        },
+      },
       notes: {
         content: [
           {
@@ -113,6 +143,12 @@ describe('MCP tools', () => {
                   url: 'obsidian://open?file=Inbox%2FIdea.md',
                   tags: [],
                 },
+                {
+                  id: 'Inbox/Unversioned.md',
+                  title: 'Unversioned',
+                  url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+                  tags: [],
+                },
               ],
             }),
           },
@@ -123,6 +159,12 @@ describe('MCP tools', () => {
               id: 'Inbox/Idea.md',
               title: 'Idea',
               url: 'obsidian://open?file=Inbox%2FIdea.md',
+              tags: [],
+            },
+            {
+              id: 'Inbox/Unversioned.md',
+              title: 'Unversioned',
+              url: 'obsidian://open?file=Inbox%2FUnversioned.md',
               tags: [],
             },
           ],
@@ -146,6 +188,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
       logger: { error: () => undefined },
@@ -185,6 +228,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
       logger: { error: () => undefined },
@@ -252,6 +296,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: {
@@ -318,6 +363,48 @@ describe('MCP tools', () => {
     await server.close()
   })
 
+  it('returns the revision-unavailable message for an unversioned note', async () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const path = 'Notes/Indexed.md'
+    index.upsert(path, 'enumerated note content')
+    const writer = new NoteWriter({
+      backend: {
+        read: async () => ok({ content: undefined, rev: undefined }),
+        put: async () => ok(true),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: () => undefined },
+    })
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const result = await client.callTool({
+      name: 'append_note',
+      arguments: { path, rev: '1-test', text: 'append attempt' },
+    })
+    const output = () => result
+
+    expect(output()).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: 'Note revision is unavailable. Retry after LiveSync refreshes the note.',
+        },
+      ],
+      isError: true,
+    })
+
+    await client.close()
+    await server.close()
+  })
+
   it('returns a revision-conflict message for a LiveSync write race', async () => {
     const backend: VaultWriteBackend = {
       read: async () => ok({ content: Buffer.from('original'), rev: '1-test' }),
@@ -332,6 +419,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },
@@ -379,6 +467,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },
@@ -431,6 +520,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },

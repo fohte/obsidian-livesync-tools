@@ -3,6 +3,28 @@ import { describe, expect, it } from 'vitest'
 import { VaultIndex } from '#vault-index'
 
 describe('VaultIndex', () => {
+  it('keeps case-insensitive path lookup in sync with deletions', () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    index.upsert('Notes/A.md', 'note content')
+    const found = index.findByPath('notes/a.md', false)
+    index.delete('Notes/A.md')
+    const missing = index.findByPath('notes/a.md', false)
+    index.upsert('Notes/A.md', 'restored note content')
+    const restored = index.findByPath('notes/a.md', false)
+
+    const output = (): unknown => ({
+      foundPath: found?.path,
+      missing,
+      restoredPath: restored?.path,
+    })
+
+    expect(output()).toEqual({
+      foundPath: 'Notes/A.md',
+      missing: undefined,
+      restoredPath: 'Notes/A.md',
+    })
+  })
+
   it('masks secret patterns in search snippets and fetched note text', () => {
     const index = new VaultIndex({
       paths: [],

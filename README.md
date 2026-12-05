@@ -162,20 +162,22 @@ The default listener is `127.0.0.1:8080`. The example binds the host port to loo
 
 The built-in path exclusions described in Backup apply to this index as well. Secret patterns are applied before indexing, so they mask both fetched note contents and search excerpts.
 
-Read tools are always available and retain their read-only annotations. `fetch` includes the LiveSync revision from the same read as its note text.
+Read tools are always available and retain their read-only annotations. `fetch` includes the LiveSync revision from the same read as its note text when a revision is available; otherwise the response omits `rev`.
 
-| Tool         | Description                                                                           |
-| ------------ | ------------------------------------------------------------------------------------- |
-| `search`     | Find matching notes and return excerpts with citation URLs.                           |
-| `fetch`      | Retrieve a complete note and its LiveSync revision using the ID returned by `search`. |
-| `list_notes` | List notes in path order, with offset and limit pagination.                           |
-| `list_tags`  | List tags and the number of notes using each tag.                                     |
+| Tool         | Description                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| `search`     | Find matching notes and return excerpts with citation URLs.                                            |
+| `fetch`      | Retrieve a complete note and its LiveSync revision, when available, using the ID returned by `search`. |
+| `list_notes` | List notes in path order, with offset and limit pagination.                                            |
+| `list_tags`  | List tags and the number of notes using each tag.                                                      |
 
 Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. Empty edit lists and empty search text are rejected. Zero-width match progression follows JavaScript's `String.prototype.replace`, including terminal matches after a non-empty match at the end of the note. A failed edit leaves the note unchanged. Deletion and renaming are not available.
 
 ### Operation and recovery
 
 At startup, the server reads Markdown notes into memory and then applies CouchDB changes to its index. Memory use grows with the indexed vault content. If the process stops or the index is stale, check the CouchDB connection and server logs, then restart the container to rebuild the index from CouchDB. Change-feed errors are logged and the server retries the feed automatically. The index is not a backup: recover vault data from CouchDB or your configured backup, then restart the MCP server to reload it.
+
+A note that cannot be resolved to an ID is skipped during startup. A note that resolves to an ID but cannot be refreshed remains readable from its enumerated content without a revision. `append_note` and `update_note` reject it until a revision is available, and `create_note` rejects paths already in the index.
 
 ### Write safety and recovery
 

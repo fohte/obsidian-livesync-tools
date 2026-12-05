@@ -2,7 +2,11 @@ import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { VaultIndex } from '#vault-index'
-import { NoteWriter, type VaultWriteBackend } from '#write-service'
+import {
+  NoteWriter,
+  NoteWriterError,
+  type VaultWriteBackend,
+} from '#write-service'
 import {
   createWriter,
   defaultExclude,
@@ -111,6 +115,136 @@ describe('NoteWriter', () => {
       error: 'revision conflict',
       saved: 'original',
       writes: 0,
+    })
+  })
+
+  it('refuses append and update for indexed notes without a revision', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer, index } = createWriter(backend, defaultExclude, fetcher)
+    const indexedPath = 'Notes/Unversioned.md'
+    const requestPath = 'notes/unversioned.md'
+    index.upsert(indexedPath, 'enumerated note content')
+    const read = vi.spyOn(backend, 'read')
+
+    const append = await writer.write({
+      kind: 'append',
+      path: requestPath,
+      rev: '1-test',
+      text: 'append attempt',
+    })
+    const update = await writer.write({
+      kind: 'update_content',
+      path: requestPath,
+      rev: '1-test',
+      content: 'replacement attempt',
+    })
+    const output = () => ({
+      errors: [
+        append.isErr() && append.error instanceof NoteWriterError
+          ? append.error.code
+          : undefined,
+        update.isErr() && update.error instanceof NoteWriterError
+          ? update.error.code
+          : undefined,
+      ],
+      reads: read.mock.calls.length,
+      writes: backend.writes,
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errors: ['revision_unavailable', 'revision_unavailable'],
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+    })
+  })
+
+  it('refuses to create an indexed path with a revision', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer, index } = createWriter(backend, defaultExclude, fetcher)
+    const path = 'Notes/Versioned.md'
+    index.upsert(path, 'enumerated note content', '1-test')
+    const read = vi.spyOn(backend, 'read')
+
+    const create = await writer.write({
+      kind: 'create',
+      path,
+      content: 'duplicate note content',
+    })
+    const output = () => ({
+      error: create.isErr() ? create.error.message : undefined,
+      reads: read.mock.calls.length,
+      writes: backend.writes,
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'note already exists',
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+    })
+  })
+
+  it('refuses to create a case-insensitive match for an indexed path', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer, index } = createWriter(backend, defaultExclude, fetcher)
+    index.upsert('Notes/A.md', 'enumerated note content')
+    const read = vi.spyOn(backend, 'read')
+
+    const create = await writer.write({
+      kind: 'create',
+      path: 'notes/a.md',
+      content: 'duplicate note content',
+    })
+    const output = () => ({
+      errorCode:
+        create.isErr() && create.error instanceof NoteWriterError
+          ? create.error.code
+          : undefined,
+      reads: read.mock.calls.length,
+      writes: backend.writes,
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errorCode: 'note_exists',
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+    })
+  })
+
+  it('keeps indexed path matching case-sensitive when configured', async () => {
+    const backend = new MemoryBackend()
+    const { writer, index } = createWriter(
+      backend,
+      defaultExclude,
+      undefined,
+      true,
+    )
+    index.upsert('Notes/A.md', 'enumerated note content')
+
+    const create = await writer.write({
+      kind: 'create',
+      path: 'notes/a.md',
+      content: 'a separate note',
+    })
+
+    const output = () => ({
+      created: create.isOk(),
+      saved: backend.files.get('notes/a.md')?.content.toString('utf8'),
+      writes: backend.writes,
+    })
+
+    expect(output()).toEqual({
+      created: true,
+      saved: 'a separate note',
+      writes: 1,
     })
   })
 
@@ -569,6 +703,7 @@ describe('NoteWriter', () => {
     const result = await new NoteWriter({
       backend,
       exclude: defaultExclude,
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex(defaultExclude),
       logger: { error: () => undefined },

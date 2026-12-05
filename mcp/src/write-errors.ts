@@ -4,6 +4,7 @@ export type NoteWriteErrorCode =
   | 'note_missing'
   | 'note_exists'
   | 'revision_conflict'
+  | 'revision_unavailable'
   | 'secret_pattern'
   | 'nul_character'
   | 'invalid_utf8'
