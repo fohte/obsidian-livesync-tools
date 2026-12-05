@@ -477,47 +477,6 @@ describe('NoteWriter', () => {
     })
   })
 
-  it('rejects regular expressions that can match empty text', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('blue'),
-      rev: '1-test',
-    })
-    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
-    const { writer } = createWriter(backend, defaultExclude, fetcher)
-    const patterns = ['$', 'x*', 'a*']
-    const results = await Promise.all(
-      patterns.map((oldText) =>
-        writer.write({
-          kind: 'update_edits',
-          path: 'Notes/Entry.md',
-          rev: '1-test',
-          edits: [{ old_text: oldText, new_text: 'inserted', regex: true }],
-        }),
-      ),
-    )
-
-    const output = () => ({
-      errors: results.map((result) =>
-        result.isErr() ? result.error.message : undefined,
-      ),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-      writes: backend.writes,
-      snapshotCalls: fetcher.mock.calls.length,
-    })
-
-    expect(output()).toEqual({
-      errors: [
-        'regular expression matched empty text',
-        'regular expression matched empty text',
-        'regular expression matched empty text',
-      ],
-      saved: 'blue',
-      writes: 0,
-      snapshotCalls: 0,
-    })
-  })
-
   it('rejects invalid RE2 replacement references without writing', async () => {
     const replacementStrings = ['$0', '$2', '$<n>']
     const outcomes = await Promise.all(

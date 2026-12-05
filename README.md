@@ -171,7 +171,7 @@ Read tools are always available and retain their read-only annotations. `fetch` 
 | `list_notes` | List notes in path order, with offset and limit pagination.                           |
 | `list_tags`  | List tags and the number of notes using each tag.                                     |
 
-Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. Empty edit lists, empty search text, and regular expressions that match empty text are rejected. A failed edit leaves the note unchanged. Deletion and renaming are not available.
+Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. Empty edit lists and empty search text are rejected. Regex matches that consume no text insert the replacement at that position and advance by one Unicode code point before searching again. A failed edit leaves the note unchanged. Deletion and renaming are not available.
 
 ### Operation and recovery
 

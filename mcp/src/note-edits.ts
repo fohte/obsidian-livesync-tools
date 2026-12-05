@@ -78,30 +78,41 @@ const applyRegexEdit = (
   { readonly content: string; readonly count: number },
   Error
 > => {
+  const codePointOffsets: number[] = [0]
+  for (const character of content) {
+    codePointOffsets.push(
+      (codePointOffsets[codePointOffsets.length - 1] ?? 0) + character.length,
+    )
+  }
+
   let count = 0
   let offset = 0
   let result = ''
   let match = regex.exec(content)
   while (match !== null) {
     const matchedText = match[0] ?? ''
-    if (matchedText.length === 0) {
-      return err(
-        noteWriteError(
-          'empty_regex_match',
-          'regular expression matched empty text',
-        ),
-      )
-    }
     if (edit.replace_all !== true && count > 0) {
       return err(noteWriteError('match_count', 'edit must match exactly once'))
     }
-    const start = match.index
-    const end = start + matchedText.length
+    const matchedCodePointLength = Array.from(matchedText).length
+    const start = codePointOffsets[match.index]
+    const end = codePointOffsets[match.index + matchedCodePointLength]
+    if (start === undefined || end === undefined) {
+      return err(noteWriteError('invalid_regex', 'invalid regular expression'))
+    }
     const expanded = expandReplacement(edit.new_text, match)
     if (expanded.isErr()) return err(expanded.error)
     result += content.slice(offset, start) + expanded.value
     offset = end
     count += 1
+
+    const endCodePoint = match.index + matchedCodePointLength
+    if (matchedText.length === 0) {
+      if (match.index === codePointOffsets.length - 1) break
+      regex.lastIndex = match.index + 1
+    } else if (endCodePoint === codePointOffsets.length - 1) {
+      break
+    }
     match = regex.exec(content)
   }
 

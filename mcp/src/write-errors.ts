@@ -9,7 +9,6 @@ export type NoteWriteErrorCode =
   | 'invalid_utf8'
   | 'empty_edits'
   | 'empty_search'
-  | 'empty_regex_match'
   | 'invalid_regex'
   | 'invalid_replacement'
   | 'no_match'

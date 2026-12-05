@@ -36,7 +36,6 @@ const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
   ['invalid_utf8', 'The note is not valid UTF-8 text.'],
   ['empty_edits', 'At least one edit is required.'],
   ['empty_search', 'Edit old_text must not be empty.'],
-  ['empty_regex_match', 'Regular expressions must not match empty text.'],
   ['invalid_regex', 'The edit contains an invalid regular expression.'],
   [
     'invalid_replacement',

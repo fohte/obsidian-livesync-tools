@@ -12,7 +12,7 @@ The server does not authenticate callers or enforce human approval. ChatGPT's de
 
 All write paths must be relative `.md` paths outside the built-in and configured excluded paths. Writes are refused when the existing note or resulting text matches a configured `EXCLUDE_SECRET_PATTERNS` expression. Deletion and renaming are not supported.
 
-An edit defaults to literal exact matching and must match exactly once in the body as modified by earlier edits. Set `regex: true` to use RE2 syntax and `$1`-style replacement groups. Set `replace_all: true` to replace every match; at least one match is required. Empty edit lists, empty search text, regular expressions that match empty text, invalid patterns, invalid replacement groups, and failed match counts reject the entire update before anything is written. The result includes a replacement count for each edit.
+An edit defaults to literal exact matching and must match exactly once in the body as modified by earlier edits. Set `regex: true` to use RE2 syntax and `$1`-style replacement groups. Set `replace_all: true` to replace every match; at least one match is required. Empty edit lists, empty search text, invalid patterns, invalid replacement groups, and failed match counts reject the entire update before anything is written. Regex matches that consume no text insert the replacement at that position and advance by one Unicode code point before searching again. The result includes a replacement count for each edit.
 
 ## Revision and backup sequence
 
