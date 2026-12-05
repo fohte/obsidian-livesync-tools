@@ -9,6 +9,12 @@ import { waitForLivesyncReady } from '#ready'
 
 const READY_TIMEOUT_MS = 120_000
 
+class LivesyncReadyTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`timed out after ${timeoutMs.toString()}ms waiting for CouchDB`)
+  }
+}
+
 interface RawEntry {
   readonly ctime?: number
   readonly _rev?: string
@@ -135,17 +141,20 @@ export class LivesyncRevisionWriter {
 
   private async waitForReady(
     path: string,
+    operation: Exclude<LivesyncWriterOperation, 'connect' | 'close'>,
   ): Promise<Result<void, LivesyncRevisionWriterError>> {
     const result = await ResultAsync.fromPromise(
       waitForLivesyncReady(
         this.dfm.ready.promise,
         READY_TIMEOUT_MS,
-        (timeoutMs) =>
-          new Error(
-            `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-          ),
+        (timeoutMs) => new LivesyncReadyTimeoutError(timeoutMs),
       ),
-      (cause: unknown) => createWriterError(cause, path, 'connect'),
+      (cause: unknown) =>
+        createWriterError(
+          cause,
+          path,
+          cause instanceof LivesyncReadyTimeoutError ? 'connect' : operation,
+        ),
     )
     return result.map(() => undefined)
   }
@@ -153,7 +162,7 @@ export class LivesyncRevisionWriter {
   async read(
     path: string,
   ): Promise<Result<LivesyncVaultState, LivesyncRevisionWriterError>> {
-    const readyResult = await this.waitForReady(path)
+    const readyResult = await this.waitForReady(path, 'read')
     if (readyResult.isErr()) return err(readyResult.error)
 
     const idResult = await ResultAsync.fromPromise(
@@ -202,7 +211,7 @@ export class LivesyncRevisionWriter {
   async readRevision(
     path: string,
   ): Promise<Result<string | undefined, LivesyncRevisionWriterError>> {
-    const readyResult = await this.waitForReady(path)
+    const readyResult = await this.waitForReady(path, 'revision_check')
     if (readyResult.isErr()) return err(readyResult.error)
 
     const result = await ResultAsync.fromPromise(
@@ -223,7 +232,7 @@ export class LivesyncRevisionWriter {
     ctime?: number,
   ): Promise<Result<boolean, LivesyncRevisionWriterError>> {
     return this.enqueueWrite(async () => {
-      const readyResult = await this.waitForReady(path)
+      const readyResult = await this.waitForReady(path, 'write')
       if (readyResult.isErr()) return err(readyResult.error)
 
       const result = await ResultAsync.fromPromise(
@@ -274,7 +283,7 @@ export class LivesyncRevisionWriter {
     if (expectedRevision === undefined) return Promise.resolve(ok(false))
 
     return this.enqueueWrite(async () => {
-      const readyResult = await this.waitForReady(path)
+      const readyResult = await this.waitForReady(path, 'delete')
       if (readyResult.isErr()) return err(readyResult.error)
 
       const result = await ResultAsync.fromPromise(

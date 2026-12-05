@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(
   (): {
-    readResult: 'success' | 'connect' | 'error'
+    readResult: 'success' | 'connect' | 'error' | 'readiness-error'
     readRevisionResult: 'success' | 'error'
     putResult: 'success' | 'conflict' | 'error'
     deleteResult: 'success' | 'conflict' | 'error'
@@ -61,6 +61,16 @@ vi.mock('livesync/revision-writer', () => {
             path,
             'read',
             new Error('read unavailable'),
+          ),
+        )
+      }
+      if (state.readResult === 'readiness-error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'failed to read a LiveSync file',
+            path,
+            'read',
+            new Error('dependency diagnostic'),
           ),
         )
       }
@@ -297,6 +307,36 @@ describe('LivesyncApplyStore', () => {
       message: 'failed to read a LiveSync file',
       context: { path: 'notes/unavailable.md', operation: 'read' },
       originalCause: { name: 'Error', message: 'read unavailable' },
+    })
+  })
+
+  it('keeps readiness rejection details out of the apply read error message', async () => {
+    state.readResult = 'readiness-error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.read('notes/unavailable.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
+    )
+
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncReadError',
+      message: 'failed to read a LiveSync file',
+      context: { path: 'notes/unavailable.md', operation: 'read' },
+      originalCause: { name: 'Error', message: 'dependency diagnostic' },
     })
   })
 

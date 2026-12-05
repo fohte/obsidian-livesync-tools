@@ -16,6 +16,7 @@ interface FakeEntry {
 
 interface TestState {
   resolveReady: (() => void) | undefined
+  rejectReady: ((cause: unknown) => void) | undefined
   entry: false | FakeEntry
   getByIdError: (Error & { readonly status: number }) | undefined
   databasePutError: (Error & { readonly status: number }) | undefined
@@ -48,6 +49,7 @@ interface TestState {
 
 const state = vi.hoisted<TestState>(() => ({
   resolveReady: undefined,
+  rejectReady: undefined,
   entry: false,
   getByIdError: undefined,
   databasePutError: undefined,
@@ -124,8 +126,9 @@ vi.mock('livesync/livesync-client', () => {
       this.obfuscatePassphrase = options.obfuscatePassphrase
       this.handleFilenameCaseSensitive = options.handleFilenameCaseSensitive
       this.ready = {
-        promise: new Promise<void>((resolve) => {
+        promise: new Promise<void>((resolve, reject) => {
           state.resolveReady = resolve
+          state.rejectReady = reject
         }),
       }
     }
@@ -269,6 +272,14 @@ const snapshotDeleteReadinessTimeout = (result: unknown) => ({
   databaseDelete: state.databaseDelete,
 })
 
+const snapshotReadinessRejection = (results: readonly unknown[]) => ({
+  results,
+  readIds: state.readIds,
+  rawReadIds: state.rawReadIds,
+  databasePut: state.databasePut,
+  databaseDelete: state.databaseDelete,
+})
+
 const snapshotWriterError = (error: LivesyncRevisionWriterError) => ({
   kind: 'error' as const,
   name: error.name,
@@ -317,6 +328,7 @@ const snapshotReadRevision = (
 
 beforeEach(() => {
   state.resolveReady = undefined
+  state.rejectReady = undefined
   state.entry = false
   state.getByIdError = undefined
   state.databasePutError = undefined
@@ -370,6 +382,72 @@ describe('LivesyncRevisionWriter', () => {
         path: 'notes/timeout.md',
         operation: 'connect',
       },
+    })
+  })
+
+  it('keeps operation-specific errors when CouchDB readiness rejects', async () => {
+    const readinessFailure = new Error('dependency diagnostic')
+    const store = new LivesyncRevisionWriter(couchdbConfig())
+    state.rejectReady?.(readinessFailure)
+
+    const [readResult, revisionResult, writeResult, deleteResult] =
+      await Promise.all([
+        store.read('notes/read-failure.md'),
+        store.readRevision('notes/revision-failure.md'),
+        store.put(
+          'notes/write-failure.md',
+          Buffer.from('content'),
+          'expected-revision',
+        ),
+        store.delete('notes/delete-failure.md', 'expected-revision'),
+      ])
+    const results = [readResult, revisionResult, writeResult, deleteResult].map(
+      (result) =>
+        result.match(
+          (value) => ({ kind: 'ok' as const, value }),
+          snapshotWriterError,
+        ),
+    )
+
+    expect(snapshotReadinessRejection(results)).toEqual({
+      results: [
+        {
+          kind: 'error',
+          name: 'LivesyncRevisionWriterError',
+          message: 'failed to read a LiveSync file',
+          path: 'notes/read-failure.md',
+          operation: 'read',
+          cause: { name: 'Error', message: 'dependency diagnostic' },
+        },
+        {
+          kind: 'error',
+          name: 'LivesyncRevisionWriterError',
+          message: 'failed to read a LiveSync revision',
+          path: 'notes/revision-failure.md',
+          operation: 'revision_check',
+          cause: { name: 'Error', message: 'dependency diagnostic' },
+        },
+        {
+          kind: 'error',
+          name: 'LivesyncRevisionWriterError',
+          message: 'failed to update a LiveSync file',
+          path: 'notes/write-failure.md',
+          operation: 'write',
+          cause: { name: 'Error', message: 'dependency diagnostic' },
+        },
+        {
+          kind: 'error',
+          name: 'LivesyncRevisionWriterError',
+          message: 'failed to update a LiveSync file',
+          path: 'notes/delete-failure.md',
+          operation: 'delete',
+          cause: { name: 'Error', message: 'dependency diagnostic' },
+        },
+      ],
+      readIds: [],
+      rawReadIds: [],
+      databasePut: undefined,
+      databaseDelete: undefined,
     })
   })
 
