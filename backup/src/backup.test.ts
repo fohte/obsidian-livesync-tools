@@ -159,8 +159,30 @@ describe('runBackup', () => {
       logger: new RecordingLogger(),
       now: () => new Date('2026-05-24T15:00:00Z'),
     })
-    expect(git.commitMessages).toHaveLength(1)
-    expect(git.commitMessages[0]).toContain('2026-05-25T00:00:00+09:00')
+    expect(git.commitMessages).toEqual([
+      'chore(backup): snapshot at 2026-05-25T00:00:00+09:00',
+    ])
+  })
+
+  it('lists each MCP snapshot request in the commit message', async () => {
+    const git = new StubGit(true)
+    await runBackup(
+      config,
+      {
+        fetcherFactory: () => new StubFetcher([text('a.md', 'x')]),
+        gitFactory: () => git,
+        logger: new RecordingLogger(),
+        now: () => new Date('2026-05-24T15:00:00Z'),
+      },
+      [
+        { stage: 'before', path: 'notes/one.md' },
+        { stage: 'after', path: 'notes/two.md' },
+      ],
+    )
+
+    expect(git.commitMessages).toEqual([
+      'chore(backup): snapshot at 2026-05-25T00:00:00+09:00\n\nvia=mcp stage=before path="notes/one.md" snapshot=before-mcp-write\nvia=mcp stage=after path="notes/two.md"',
+    ])
   })
 
   it('does not commit when no diff', async () => {

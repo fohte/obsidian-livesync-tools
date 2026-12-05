@@ -13,6 +13,7 @@ import { CouchDbChangesFeed } from '#changes-feed'
 import { loadConfig } from '#config'
 import { GitBackup } from '#git-backup'
 import { SafeLogger } from '#logger'
+import { SnapshotHttpServer } from '#snapshot-http-server'
 import { LivesyncVaultFetcher, MissingChunkError } from 'livesync/vault-fetcher'
 
 const runBackupOnce = async (): Promise<number> => {
@@ -68,16 +69,20 @@ const runBackupDaemon = async (): Promise<void> => {
       new CouchDbChangesFeed(config.couchdb),
       logger,
     ),
-    runBackup: async () => {
+    runBackup: async (snapshotRequests) => {
       const tokenResult = await exchangeOctoStsToken(config.octoSts)
       if (tokenResult.isErr()) return err(tokenResult.error)
-      return runBackup(config, {
-        fetcherFactory: (c) => new LivesyncVaultFetcher(c.couchdb),
-        gitFactory: (c) =>
-          new GitBackup({ ...c.git, token: tokenResult.value }),
-        logger,
-        now: () => new Date(),
-      })
+      return runBackup(
+        config,
+        {
+          fetcherFactory: (c) => new LivesyncVaultFetcher(c.couchdb),
+          gitFactory: (c) =>
+            new GitBackup({ ...c.git, token: tokenResult.value }),
+          logger,
+          now: () => new Date(),
+        },
+        snapshotRequests,
+      )
     },
     captureFailure: (error) => {
       captureWithFingerprint(error, 'backup-push-failed', {
@@ -88,7 +93,21 @@ const runBackupDaemon = async (): Promise<void> => {
     debounceMs: config.schedule.debounceMs,
     maxWaitMs: config.schedule.maxWaitMs,
   })
-  const shutdownSteps = [{ name: 'backup daemon', run: () => daemon.stop() }]
+  const snapshotServer = config.snapshotHttp
+    ? new SnapshotHttpServer(daemon, config.snapshotHttp, logger)
+    : undefined
+  const shutdownSteps = snapshotServer
+    ? [
+        {
+          name: 'backup daemon and snapshot HTTP server',
+          run: async () => {
+            const daemonStop = daemon.stop()
+            await snapshotServer.stop()
+            await daemonStop
+          },
+        },
+      ]
+    : [{ name: 'backup daemon', run: () => daemon.stop() }]
   const observabilityHandle = observability
   if (observabilityHandle) {
     shutdownSteps.push({
@@ -98,6 +117,15 @@ const runBackupDaemon = async (): Promise<void> => {
   }
   createShutdownHandler(shutdownSteps)
   await daemon.start()
+  if (snapshotServer) {
+    const listenResult = await snapshotServer.start()
+    if (listenResult.isErr()) {
+      logger.error('snapshot_http_listen_failed', { kind: 'listen' })
+      await daemon.stop()
+      await observability?.shutdown()
+      process.exit(1)
+    }
+  }
 }
 
 const classifyError = (

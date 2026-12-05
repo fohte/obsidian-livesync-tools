@@ -11,22 +11,23 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
-import { err, ok } from 'neverthrow'
+import { err, ok, type Result } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type BackupDependencies, runBackup } from '#backup'
+import { type BackupDependencies, type BackupResult, runBackup } from '#backup'
 import {
   BackupDaemon,
   type BackupDaemonDependencies,
   type ChangesMonitor,
   CouchDbChangesMonitor,
+  SnapshotQueueFullError,
 } from '#backup-daemon'
 import {
   type ChangesFeedClient,
   ChangesFeedError,
   type CouchDbSequence,
 } from '#changes-feed'
-import { GitBackup, GitOperationError } from '#git-backup'
+import { GitBackup, GitOperationError, type SnapshotRequest } from '#git-backup'
 import { SafeLogger } from '#logger'
 
 const backupResult = {
@@ -79,6 +80,49 @@ const createDaemon = (
     debounceMs: options.debounceMs ?? 5_000,
     maxWaitMs: options.maxWaitMs ?? 30_000,
   })
+
+const deferred = (): { promise: Promise<void>; resolve: () => void } => {
+  let resolve: () => void = () => undefined
+  const promise = new Promise<void>((complete) => {
+    resolve = complete
+  })
+  return {
+    promise,
+    resolve: () => {
+      resolve()
+    },
+  }
+}
+
+const createGatedDaemon = (
+  followUpResult: Result<BackupResult, unknown> = ok(backupResult),
+) => {
+  const runCalls: { at: number; requests: readonly SnapshotRequest[] }[] = []
+  const initialRun = deferred()
+  const followUpRun = deferred()
+  const initialStarted = deferred()
+  const followUpStarted = deferred()
+  const daemon = createDaemon(new StubMonitor(), async (requests) => {
+    runCalls.push({ at: Date.now(), requests })
+    if (runCalls.length === 1) {
+      initialStarted.resolve()
+      await initialRun.promise
+    }
+    if (runCalls.length === 2) {
+      followUpStarted.resolve()
+      await followUpRun.promise
+    }
+    return runCalls.length === 2 ? followUpResult : ok(backupResult)
+  })
+  return {
+    daemon,
+    runCalls,
+    initialStarted: initialStarted.promise,
+    followUpStarted: followUpStarted.promise,
+    releaseInitialRun: initialRun.resolve,
+    releaseFollowUpRun: followUpRun.resolve,
+  }
+}
 
 describe('BackupDaemon', () => {
   beforeEach(() =>
@@ -234,6 +278,294 @@ describe('BackupDaemon', () => {
       maxActive: 1,
     })
     await daemon.stop()
+  })
+
+  it('waits for a run started after a snapshot request', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const snapshot = gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/first.md',
+    })
+    let snapshotResolved = false
+    void snapshot.then(() => {
+      snapshotResolved = true
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    const duringInitialRun = gated.runCalls.map(({ requests }) => requests)
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    const beforeSnapshotRunFinished = {
+      runCalls: gated.runCalls.map(({ requests }) => requests),
+      snapshotResolved,
+    }
+    gated.releaseFollowUpRun()
+    const result = await snapshot
+    await gated.daemon.stop()
+
+    const actual = {
+      duringInitialRun,
+      beforeSnapshotRunFinished,
+      result,
+      runCalls: gated.runCalls,
+    }
+    const expected = {
+      duringInitialRun: [[]],
+      beforeSnapshotRunFinished: {
+        runCalls: [[], [{ stage: 'before', path: 'notes/first.md' }]],
+        snapshotResolved: false,
+      },
+      result: ok(undefined),
+      runCalls: [
+        { at: Date.parse('2026-01-01T00:00:00.000Z'), requests: [] },
+        {
+          at: Date.parse('2026-01-01T00:00:00.001Z'),
+          requests: [{ stage: 'before', path: 'notes/first.md' }],
+        },
+      ],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('shares one follow-up run among snapshot requests waiting during a backup', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const first = gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'a.md',
+    })
+    const second = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'b.md',
+    })
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
+    const results = await Promise.all([first, second])
+    await gated.daemon.stop()
+
+    const actual = {
+      runCalls: gated.runCalls.map(({ requests }) => requests),
+      results,
+    }
+    const expected = {
+      runCalls: [
+        [],
+        [
+          { stage: 'before', path: 'a.md' },
+          { stage: 'after', path: 'b.md' },
+        ],
+      ],
+      results: [ok(undefined), ok(undefined)],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns a shared follow-up failure to every snapshot waiter', async () => {
+    const gated = createGatedDaemon(err(new Error('backup failed')))
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const first = gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'a.md',
+    })
+    const second = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'b.md',
+    })
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
+    const results = await Promise.all([first, second])
+    await gated.daemon.stop()
+
+    const actual = {
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+      results,
+    }
+    const expected = {
+      runRequests: [
+        [],
+        [
+          { stage: 'before', path: 'a.md' },
+          { stage: 'after', path: 'b.md' },
+        ],
+      ],
+      results: [
+        err(new Error('backup failed')),
+        err(new Error('backup failed')),
+      ],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns the final push failure to the snapshot waiter', async () => {
+    const runRequests: SnapshotRequest[][] = []
+    const daemon = createDaemon(new StubMonitor(), async (requests) => {
+      runRequests.push([...requests])
+      return runRequests.length === 1
+        ? ok(backupResult)
+        : err(new GitOperationError('push'))
+    })
+    await daemon.start()
+    const result = await daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/failed.md',
+    })
+    await daemon.stop()
+
+    const actual = { runRequests, result }
+    const expected = {
+      runRequests: [
+        [],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+      ],
+      result: err(new GitOperationError('push')),
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('fails queued snapshot waiters when the daemon stops', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const snapshot = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/stopping.md',
+    })
+    const stopping = gated.daemon.stop()
+    const result = await snapshot
+    const runRequestsWhileStopping = gated.runCalls.map(
+      ({ requests }) => requests,
+    )
+    gated.releaseInitialRun()
+    await startup
+    await stopping
+
+    const actual = {
+      result,
+      runRequestsWhileStopping,
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+    }
+    const expected = {
+      result: err(new Error('backup daemon stopped before snapshot')),
+      runRequestsWhileStopping: [[]],
+      runRequests: [[]],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns the active snapshot run result during shutdown', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    gated.releaseInitialRun()
+    await startup
+    const snapshot = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/active.md',
+    })
+    await gated.followUpStarted
+    let snapshotResolved = false
+    void snapshot.then(() => {
+      snapshotResolved = true
+    })
+    const stopping = gated.daemon.stop()
+    await Promise.resolve()
+    const resolvedBeforeRunFinished = snapshotResolved
+    gated.releaseFollowUpRun()
+    const result = await snapshot
+    await stopping
+
+    const actual = {
+      resolvedBeforeRunFinished,
+      result,
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+    }
+    const expected = {
+      resolvedBeforeRunFinished: false,
+      result: ok(undefined),
+      runRequests: [[], [{ stage: 'after', path: 'notes/active.md' }]],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('uses the snapshot run to cover a pending debounced change', async () => {
+    const monitor = new StubMonitor()
+    const runCalls: SnapshotRequest[][] = []
+    const daemon = createDaemon(monitor, async (requests) => {
+      runCalls.push([...requests])
+      return ok(backupResult)
+    })
+
+    await daemon.start()
+    monitor.emit()
+    const result = await daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/example.md',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await daemon.stop()
+
+    const actual = {
+      runCalls,
+      result,
+    }
+    const expected = {
+      runCalls: [[], [{ stage: 'after', path: 'notes/example.md' }]],
+      result: ok(undefined),
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('rejects snapshot requests beyond the pending queue limit', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const waiting = Array.from({ length: 100 }, (_, index) =>
+      gated.daemon.requestSnapshot({
+        stage: 'after',
+        path: `notes/${index.toString()}.md`,
+      }),
+    )
+    const overflow = await gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/overflow.md',
+    })
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
+    const results = await Promise.all(waiting)
+    await gated.daemon.stop()
+
+    const actual = {
+      runCalls: gated.runCalls,
+      overflow,
+      results,
+    }
+    const expected = {
+      runCalls: [
+        { at: Date.parse('2026-01-01T00:00:00.000Z'), requests: [] },
+        {
+          at: Date.parse('2026-01-01T00:00:00.000Z'),
+          requests: Array.from({ length: 100 }, (_, index) => ({
+            stage: 'after' as const,
+            path: `notes/${index.toString()}.md`,
+          })),
+        },
+      ],
+      overflow: err(new SnapshotQueueFullError()),
+      results: Array.from({ length: 100 }, () => ok(undefined)),
+    }
+    expectOutput(actual, expected)
   })
 })
 

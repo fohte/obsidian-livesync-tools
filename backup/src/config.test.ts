@@ -78,6 +78,56 @@ describe('loadConfig', () => {
     ).toEqual({ debounceMs: 1000, maxWaitMs: 2500 })
   })
 
+  it('enables the snapshot endpoint only when its port is configured', () => {
+    expect(
+      loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: '8123',
+        BACKUP_SNAPSHOT_HOST: '0.0.0.0',
+      })._unsafeUnwrap().snapshotHttp,
+    ).toEqual({ host: '0.0.0.0', port: 8123 })
+  })
+
+  it('defaults the snapshot endpoint bind address to loopback', () => {
+    expect(
+      loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: '8123',
+      })._unsafeUnwrap().snapshotHttp,
+    ).toEqual({ host: '127.0.0.1', port: 8123 })
+  })
+
+  it('keeps the snapshot endpoint disabled when its port is unset', () => {
+    expect(loadConfig(fullEnv())._unsafeUnwrap().snapshotHttp).toEqual(
+      undefined,
+    )
+  })
+
+  it('rejects a snapshot bind address without a port', () => {
+    const error = loadConfig({
+      ...fullEnv(),
+      BACKUP_SNAPSHOT_HOST: '0.0.0.0',
+    })._unsafeUnwrapErr()
+    expect(errorOutput(error)).toEqual({
+      name: 'ConfigError',
+      message: 'BACKUP_SNAPSHOT_HOST requires BACKUP_SNAPSHOT_PORT',
+    })
+  })
+
+  it.each(['0', '-1', '65536', '1.5', 'invalid'])(
+    'rejects invalid snapshot ports %s',
+    (value) => {
+      const error = loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: value,
+      })._unsafeUnwrapErr()
+      expect(errorOutput(error)).toEqual({
+        name: 'ConfigError',
+        message: 'invalid port env: BACKUP_SNAPSHOT_PORT',
+      })
+    },
+  )
+
   it.each(['0', '-1', '1.5', 'invalid'])(
     'rejects invalid backup intervals %s',
     (value) => {
