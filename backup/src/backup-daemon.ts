@@ -9,6 +9,14 @@ const INITIAL_RECONNECT_DELAY_MS = 1_000
 const MAX_RECONNECT_DELAY_MS = 60_000
 const DAILY_BACKUP_INTERVAL_MS = 24 * 60 * 60_000
 const MAX_PUSH_ATTEMPTS = 3
+const MAX_PENDING_SNAPSHOT_REQUESTS = 100
+
+export class SnapshotQueueFullError extends Error {
+  override readonly name = 'SnapshotQueueFullError'
+  constructor() {
+    super('snapshot request queue is full')
+  }
+}
 
 const classifyError = (error: unknown, missingChunk?: Error): string => {
   if (!(error instanceof Error)) return 'unknown'
@@ -176,6 +184,9 @@ export class BackupDaemon {
   requestSnapshot(request: SnapshotRequest): Promise<Result<void, unknown>> {
     if (this.stopped)
       return Promise.resolve(err(new Error('backup daemon stopped')))
+    if (this.pendingSnapshotRequests.length >= MAX_PENDING_SNAPSHOT_REQUESTS) {
+      return Promise.resolve(err(new SnapshotQueueFullError()))
+    }
     const result = new Promise<Result<void, unknown>>((resolve) => {
       this.pendingSnapshotRequests.push({ request, resolve })
     })
@@ -225,6 +236,11 @@ export class BackupDaemon {
       this.queuedRun = true
       return this.currentRun
     }
+    if (this.debounceTimer !== undefined) {
+      this.clock.clearTimeout(this.debounceTimer)
+      this.debounceTimer = undefined
+    }
+    this.firstChangeAt = undefined
     const snapshotRequests = this.pendingSnapshotRequests.splice(0)
     const execution = this.performBackup(
       snapshotRequests.map(({ request }) => request),

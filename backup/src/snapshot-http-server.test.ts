@@ -26,15 +26,15 @@ const expectOutput = (actual: unknown, expected: unknown): void => {
 }
 
 describe('SnapshotHttpServer', () => {
-  it('returns an error status when the requested backup run fails', async () => {
+  it('returns a status for each requested backup result', async () => {
     let runCount = 0
     const daemon = new BackupDaemon({
       monitor: new StubMonitor(),
       runBackup: async () => {
         runCount += 1
-        return runCount === 1
-          ? ok(backupResult)
-          : err(new Error('backup failed'))
+        return runCount === 2
+          ? err(new Error('backup failed'))
+          : ok(backupResult)
       },
       captureFailure: () => undefined,
       logger,
@@ -47,34 +47,54 @@ describe('SnapshotHttpServer', () => {
       { host: '127.0.0.1', port: 0 },
       logger,
     )
-    const startResult = await server.start()
-    const address = server.address()
-    if (address === null || typeof address === 'string') {
-      throw new Error('snapshot HTTP server did not bind to a TCP port')
-    }
-
-    const response = await fetch(
-      `http://127.0.0.1:${address.port.toString()}/snapshots`,
-      {
+    try {
+      const startResult = await server.start()
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        throw new Error('snapshot HTTP server did not bind to a TCP port')
+      }
+      const url = `http://127.0.0.1:${address.port.toString()}/snapshots`
+      const failedResponse = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ stage: 'after', path: 'notes/example.md' }),
-      },
-    )
-    const body = await response.json()
-    await server.stop()
-    await daemon.stop()
+      })
+      const failedBody = await failedResponse.json()
+      const successfulResponse = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ stage: 'before', path: 'notes/example.md' }),
+      })
+      const successfulBody = await successfulResponse.json()
+      const oversizedResponse = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ stage: 'before', path: 'x'.repeat(8_192) }),
+      })
+      const oversizedBody = await oversizedResponse.json()
 
-    const actual = {
-      started: startResult.isOk(),
-      status: response.status,
-      body,
+      const actual = {
+        started: startResult.isOk(),
+        responses: [
+          { status: failedResponse.status, body: failedBody },
+          { status: successfulResponse.status, body: successfulBody },
+          { status: oversizedResponse.status, body: oversizedBody },
+        ],
+        runCount,
+      }
+      const expected = {
+        started: true,
+        responses: [
+          { status: 500, body: { error: 'snapshot_failed' } },
+          { status: 200, body: { ok: true } },
+          { status: 413, body: { error: 'request_too_large' } },
+        ],
+        runCount: 3,
+      }
+      expectOutput(actual, expected)
+    } finally {
+      await server.stop()
+      await daemon.stop()
     }
-    const expected = {
-      started: true,
-      status: 500,
-      body: { error: 'snapshot_failed' },
-    }
-    expectOutput(actual, expected)
   })
 })

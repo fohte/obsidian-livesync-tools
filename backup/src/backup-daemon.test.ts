@@ -26,7 +26,7 @@ import {
   ChangesFeedError,
   type CouchDbSequence,
 } from '#changes-feed'
-import { GitBackup, GitOperationError } from '#git-backup'
+import { GitBackup, GitOperationError, type SnapshotRequest } from '#git-backup'
 import { SafeLogger } from '#logger'
 
 const backupResult = {
@@ -79,6 +79,47 @@ const createDaemon = (
     debounceMs: options.debounceMs ?? 5_000,
     maxWaitMs: options.maxWaitMs ?? 30_000,
   })
+
+const deferred = (): { promise: Promise<void>; resolve: () => void } => {
+  let resolve: () => void = () => undefined
+  const promise = new Promise<void>((complete) => {
+    resolve = complete
+  })
+  return {
+    promise,
+    resolve: () => {
+      resolve()
+    },
+  }
+}
+
+const createGatedDaemon = () => {
+  const runCalls: { at: number; requests: readonly SnapshotRequest[] }[] = []
+  const initialRun = deferred()
+  const followUpRun = deferred()
+  const initialStarted = deferred()
+  const followUpStarted = deferred()
+  const daemon = createDaemon(new StubMonitor(), async (requests) => {
+    runCalls.push({ at: Date.now(), requests })
+    if (runCalls.length === 1) {
+      initialStarted.resolve()
+      await initialRun.promise
+    }
+    if (runCalls.length === 2) {
+      followUpStarted.resolve()
+      await followUpRun.promise
+    }
+    return ok(backupResult)
+  })
+  return {
+    daemon,
+    runCalls,
+    initialStarted: initialStarted.promise,
+    followUpStarted: followUpStarted.promise,
+    releaseInitialRun: initialRun.resolve,
+    releaseFollowUpRun: followUpRun.resolve,
+  }
+}
 
 describe('BackupDaemon', () => {
   beforeEach(() =>
@@ -237,40 +278,10 @@ describe('BackupDaemon', () => {
   })
 
   it('waits for a run started after a snapshot request', async () => {
-    const monitor = new StubMonitor()
-    const runCalls: { at: number; requests: readonly unknown[] }[] = []
-    let releaseInitial: (() => void) | undefined
-    let releaseSnapshotRun: (() => void) | undefined
-    let snapshotRunStarted: (() => void) | undefined
-    let initialRunStarted: (() => void) | undefined
-    const initialRun = new Promise<void>((resolve) => {
-      releaseInitial = resolve
-    })
-    const snapshotRun = new Promise<void>((resolve) => {
-      releaseSnapshotRun = resolve
-    })
-    const snapshotStarted = new Promise<void>((resolve) => {
-      snapshotRunStarted = resolve
-    })
-    const initialStarted = new Promise<void>((resolve) => {
-      initialRunStarted = resolve
-    })
-    const daemon = createDaemon(monitor, async (requests) => {
-      runCalls.push({ at: Date.now(), requests })
-      if (runCalls.length === 1) {
-        initialRunStarted?.()
-        await initialRun
-      }
-      if (runCalls.length === 2) {
-        snapshotRunStarted?.()
-        await snapshotRun
-      }
-      return ok(backupResult)
-    })
-
-    const startup = daemon.start()
-    await initialStarted
-    const snapshot = daemon.requestSnapshot({
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const snapshot = gated.daemon.requestSnapshot({
       stage: 'before',
       path: 'notes/first.md',
     })
@@ -279,23 +290,23 @@ describe('BackupDaemon', () => {
       snapshotResolved = true
     })
     await vi.advanceTimersByTimeAsync(1)
-    const duringInitialRun = runCalls.map(({ requests }) => requests)
-    releaseInitial?.()
+    const duringInitialRun = gated.runCalls.map(({ requests }) => requests)
+    gated.releaseInitialRun()
     await startup
-    await snapshotStarted
+    await gated.followUpStarted
     const beforeSnapshotRunFinished = {
-      runCalls: runCalls.map(({ requests }) => requests),
+      runCalls: gated.runCalls.map(({ requests }) => requests),
       snapshotResolved,
     }
-    releaseSnapshotRun?.()
+    gated.releaseFollowUpRun()
     const result = await snapshot
-    await daemon.stop()
+    await gated.daemon.stop()
 
     const actual = {
       duringInitialRun,
       beforeSnapshotRunFinished,
       result: result.isOk() ? 'ok' : 'error',
-      runCalls,
+      runCalls: gated.runCalls,
     }
     const expected = {
       duringInitialRun: [[]],
@@ -316,50 +327,26 @@ describe('BackupDaemon', () => {
   })
 
   it('shares one follow-up run among snapshot requests waiting during a backup', async () => {
-    const monitor = new StubMonitor()
-    const runCalls: unknown[][] = []
-    let releaseInitial: (() => void) | undefined
-    let releaseSnapshotRun: (() => void) | undefined
-    let snapshotRunStarted: (() => void) | undefined
-    let initialRunStarted: (() => void) | undefined
-    const initialRun = new Promise<void>((resolve) => {
-      releaseInitial = resolve
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const first = gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'a.md',
     })
-    const snapshotRun = new Promise<void>((resolve) => {
-      releaseSnapshotRun = resolve
+    const second = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'b.md',
     })
-    const snapshotStarted = new Promise<void>((resolve) => {
-      snapshotRunStarted = resolve
-    })
-    const initialStarted = new Promise<void>((resolve) => {
-      initialRunStarted = resolve
-    })
-    const daemon = createDaemon(monitor, async (requests) => {
-      runCalls.push([...requests])
-      if (runCalls.length === 1) {
-        initialRunStarted?.()
-        await initialRun
-      }
-      if (runCalls.length === 2) {
-        snapshotRunStarted?.()
-        await snapshotRun
-      }
-      return ok(backupResult)
-    })
-
-    const startup = daemon.start()
-    await initialStarted
-    const first = daemon.requestSnapshot({ stage: 'before', path: 'a.md' })
-    const second = daemon.requestSnapshot({ stage: 'after', path: 'b.md' })
-    releaseInitial?.()
+    gated.releaseInitialRun()
     await startup
-    await snapshotStarted
-    releaseSnapshotRun?.()
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
     const results = await Promise.all([first, second])
-    await daemon.stop()
+    await gated.daemon.stop()
 
     const actual = {
-      runCalls,
+      runCalls: gated.runCalls.map(({ requests }) => requests),
       results: results.map((result) => (result.isOk() ? 'ok' : 'error')),
     }
     const expected = {
@@ -371,6 +358,70 @@ describe('BackupDaemon', () => {
         ],
       ],
       results: ['ok', 'ok'],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('uses the snapshot run to cover a pending debounced change', async () => {
+    const monitor = new StubMonitor()
+    const runCalls: SnapshotRequest[][] = []
+    const daemon = createDaemon(monitor, async (requests) => {
+      runCalls.push([...requests])
+      return ok(backupResult)
+    })
+
+    await daemon.start()
+    monitor.emit()
+    const result = await daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/example.md',
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await daemon.stop()
+
+    const actual = {
+      runCalls,
+      result: result.isOk() ? 'ok' : 'error',
+    }
+    const expected = {
+      runCalls: [[], [{ stage: 'after', path: 'notes/example.md' }]],
+      result: 'ok',
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('rejects snapshot requests beyond the pending queue limit', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const waiting = Array.from({ length: 100 }, (_, index) =>
+      gated.daemon.requestSnapshot({
+        stage: 'after',
+        path: `notes/${index.toString()}.md`,
+      }),
+    )
+    const overflow = await gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/overflow.md',
+    })
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
+    const results = await Promise.all(waiting)
+    await gated.daemon.stop()
+
+    const actual = {
+      runCount: gated.runCalls.length,
+      followUpRequestCount: gated.runCalls[1]?.requests.length,
+      overflow: overflow.isErr() ? 'error' : 'ok',
+      allQueuedRequestsSucceeded: results.every((result) => result.isOk()),
+    }
+    const expected = {
+      runCount: 2,
+      followUpRequestCount: 100,
+      overflow: 'error',
+      allQueuedRequestsSucceeded: true,
     }
     expectOutput(actual, expected)
   })

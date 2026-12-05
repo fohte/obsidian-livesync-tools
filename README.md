@@ -71,7 +71,24 @@ docker run --rm \
 
 Pass `daemon` to monitor CouchDB changes. The daemon runs a backup on startup, debounces changes using `BACKUP_DEBOUNCE_MS` and `BACKUP_MAX_WAIT_MS`, and also runs a daily backup.
 
-When `BACKUP_SNAPSHOT_PORT` is set, `POST /snapshots` accepts a JSON body with `stage` (`before` or `after`) and `path`. The request waits for a new backup run and returns success only if the run pushed successfully or had no changes to commit. Snapshot requests handled by the same run are listed separately in its commit message. The endpoint is disabled by default and binds to loopback unless `BACKUP_SNAPSHOT_HOST` is set.
+When `BACKUP_SNAPSHOT_PORT` is set, `POST /snapshots` accepts a JSON body with `stage` (`before` or `after`) and `path`. The request waits for a new backup run and returns success only if the run pushed successfully or had no changes to commit. When the run creates a Git commit, it lists each handled request on a separate line. The endpoint is disabled by default and binds to loopback unless `BACKUP_SNAPSHOT_HOST` is set. It has no built-in authentication, so only expose it on a trusted network or behind an authenticated access boundary.
+
+To call it from the host, bind inside the container and publish the port only on host loopback:
+
+```sh
+docker run --rm \
+  --env-file .env \
+  --mount type=bind,src=/path/to/service-account-token,dst=/run/secrets/service-account-token,readonly \
+  -e OCTO_STS_SA_TOKEN_PATH=/run/secrets/service-account-token \
+  -e BACKUP_SNAPSHOT_HOST=0.0.0.0 \
+  -e BACKUP_SNAPSHOT_PORT=8081 \
+  -p 127.0.0.1:8081:8081 \
+  ghcr.io/fohte/obsidian-livesync-backup:latest daemon
+
+curl --request POST http://127.0.0.1:8081/snapshots \
+  --header 'content-type: application/json' \
+  --data '{"stage":"before","path":"notes/example.md"}'
+```
 
 ```sh
 docker run --rm \

@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net'
 
 import { err, ok, Result, ResultAsync } from 'neverthrow'
 
-import type { BackupDaemon } from '#backup-daemon'
+import { type BackupDaemon, SnapshotQueueFullError } from '#backup-daemon'
 import type { SnapshotRequest } from '#git-backup'
 import type { Logger } from '#logger'
 
@@ -27,7 +27,7 @@ const sendJson = (
   status: number,
   body: Readonly<Record<string, boolean | string>>,
 ): void => {
-  if (response.destroyed) return
+  if (response.destroyed || response.writableEnded) return
   response.statusCode = status
   response.setHeader('content-type', 'application/json; charset=utf-8')
   response.end(JSON.stringify(body))
@@ -122,10 +122,15 @@ export class SnapshotHttpServer {
     request.on('data', (chunk: Buffer | string) => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       requestBytes += buffer.byteLength
-      if (requestBytes > MAX_REQUEST_BYTES) {
+      if (requestBytes > MAX_REQUEST_BYTES && !tooLarge) {
         tooLarge = true
+        chunks.length = 0
+        request.pause()
+        response.setHeader('connection', 'close')
+        sendJson(response, 413, { error: 'request_too_large' })
+        response.once('finish', () => request.destroy())
       } else {
-        chunks.push(buffer)
+        if (!tooLarge) chunks.push(buffer)
       }
     })
     request.once('error', () => {
@@ -133,7 +138,6 @@ export class SnapshotHttpServer {
     })
     request.once('end', () => {
       if (tooLarge) {
-        sendJson(response, 413, { error: 'request_too_large' })
         return
       }
       const parsed = Result.fromThrowable(
@@ -151,6 +155,10 @@ export class SnapshotHttpServer {
       }
       void this.daemon.requestSnapshot(snapshot.value).then((result) => {
         if (result.isErr()) {
+          if (result.error instanceof SnapshotQueueFullError) {
+            sendJson(response, 503, { error: 'snapshot_queue_full' })
+            return
+          }
           sendJson(response, 500, { error: 'snapshot_failed' })
           return
         }

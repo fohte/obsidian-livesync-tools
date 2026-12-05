@@ -100,12 +100,14 @@ describe('loadConfig', () => {
   it.each(['0', '-1', '65536', '1.5', 'invalid'])(
     'rejects invalid snapshot ports %s',
     (value) => {
-      expect(
-        loadConfig({
-          ...fullEnv(),
-          BACKUP_SNAPSHOT_PORT: value,
-        })._unsafeUnwrapErr().message,
-      ).toBe('invalid port env: BACKUP_SNAPSHOT_PORT')
+      const error = loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: value,
+      })._unsafeUnwrapErr()
+      expect(errorOutput(error)).toEqual({
+        name: 'ConfigError',
+        message: 'invalid port env: BACKUP_SNAPSHOT_PORT',
+      })
     },
   )
 
