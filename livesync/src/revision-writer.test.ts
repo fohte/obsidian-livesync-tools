@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { LivesyncVaultState } from '#revision-writer'
 import {
   LivesyncRevisionConflictError,
   LivesyncRevisionWriter,
+  type LivesyncRevisionWriterError,
+  type LivesyncVaultState,
 } from '#revision-writer'
 
 interface FakeEntry {
@@ -252,6 +253,34 @@ const snapshotReadyTimeout = <T>(
   result: T,
 ) => ({ beforeTimeout, result })
 
+const snapshotPutReadinessTimeout = (result: unknown) => ({
+  result,
+  databasePut: state.databasePut,
+})
+
+const snapshotRevisionReadinessTimeout = (result: unknown) => ({
+  result,
+  readIds: state.readIds,
+  rawReadIds: state.rawReadIds,
+})
+
+const snapshotDeleteReadinessTimeout = (result: unknown) => ({
+  result,
+  databaseDelete: state.databaseDelete,
+})
+
+const snapshotWriterError = (error: LivesyncRevisionWriterError) => ({
+  kind: 'error' as const,
+  name: error.name,
+  message: error.message,
+  path: error.path,
+  operation: error.operation,
+  cause:
+    error.cause instanceof Error
+      ? { name: error.cause.name, message: error.cause.message }
+      : error.cause,
+})
+
 const snapshotMissingDocument = async (store: LivesyncRevisionWriter) => ({
   state: (await store.read('notes/new.md'))._unsafeUnwrap(),
   revision: (await store.readRevision('notes/new.md'))._unsafeUnwrap(),
@@ -341,6 +370,97 @@ describe('LivesyncRevisionWriter', () => {
         path: 'notes/timeout.md',
         operation: 'connect',
       },
+    })
+  })
+
+  it('does not put when CouchDB readiness times out', async () => {
+    vi.useFakeTimers()
+    const store = new LivesyncRevisionWriter(couchdbConfig())
+    const resultPromise = store.put(
+      'notes/timeout.md',
+      Buffer.from('content'),
+      'expected-revision',
+    )
+
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    const result = await resultPromise
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      snapshotWriterError,
+    )
+
+    expect(snapshotPutReadinessTimeout(summary)).toEqual({
+      result: {
+        kind: 'error',
+        name: 'LivesyncRevisionWriterError',
+        message: 'timed out after 120000ms waiting for CouchDB',
+        path: 'notes/timeout.md',
+        operation: 'connect',
+        cause: {
+          name: 'Error',
+          message: 'timed out after 120000ms waiting for CouchDB',
+        },
+      },
+      databasePut: undefined,
+    })
+  })
+
+  it('does not read a revision when CouchDB readiness times out', async () => {
+    vi.useFakeTimers()
+    const store = new LivesyncRevisionWriter(couchdbConfig())
+    const resultPromise = store.readRevision('notes/timeout.md')
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    const result = await resultPromise
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      snapshotWriterError,
+    )
+
+    expect(snapshotRevisionReadinessTimeout(summary)).toEqual({
+      result: {
+        kind: 'error',
+        name: 'LivesyncRevisionWriterError',
+        message: 'timed out after 120000ms waiting for CouchDB',
+        path: 'notes/timeout.md',
+        operation: 'connect',
+        cause: {
+          name: 'Error',
+          message: 'timed out after 120000ms waiting for CouchDB',
+        },
+      },
+      readIds: [],
+      rawReadIds: [],
+    })
+  })
+
+  it('does not delete when CouchDB readiness times out', async () => {
+    vi.useFakeTimers()
+    const store = new LivesyncRevisionWriter(couchdbConfig())
+    const resultPromise = store.delete('notes/timeout.md', 'expected-revision')
+
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    const result = await resultPromise
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      snapshotWriterError,
+    )
+
+    expect(snapshotDeleteReadinessTimeout(summary)).toEqual({
+      result: {
+        kind: 'error',
+        name: 'LivesyncRevisionWriterError',
+        message: 'timed out after 120000ms waiting for CouchDB',
+        path: 'notes/timeout.md',
+        operation: 'connect',
+        cause: {
+          name: 'Error',
+          message: 'timed out after 120000ms waiting for CouchDB',
+        },
+      },
+      databaseDelete: undefined,
     })
   })
 
