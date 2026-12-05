@@ -114,7 +114,7 @@ describe('NoteWriter edits', () => {
     })
   })
 
-  it('replaces zero-width matches without repeating a terminal empty match', async () => {
+  it('follows JavaScript replacement behavior for zero-width matches', async () => {
     expect(
       await applyNoteEdits('baa', [
         { old_text: 'a*', new_text: 'X', regex: true, replace_all: true },
@@ -123,10 +123,44 @@ describe('NoteWriter edits', () => {
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
-        replacements: [2],
+        replacements: [3],
         afterSnapshot: 'succeeded',
       },
-      saved: 'XbX',
+      saved: 'XbXX',
+      writes: 1,
+    })
+  })
+
+  it('includes a terminal zero-width match after a non-empty match', async () => {
+    expect(
+      await applyNoteEdits('ab', [
+        { old_text: 'b*', new_text: 'X', regex: true, replace_all: true },
+      ]),
+    ).toEqual({
+      result: {
+        path: 'Notes/Entry.md',
+        rev: '2-test',
+        replacements: [3],
+        afterSnapshot: 'succeeded',
+      },
+      saved: 'XaXX',
+      writes: 1,
+    })
+  })
+
+  it('keeps zero-width replacement positions after astral text', async () => {
+    expect(
+      await applyNoteEdits('😀aa😀', [
+        { old_text: 'a*', new_text: 'X', regex: true, replace_all: true },
+      ]),
+    ).toEqual({
+      result: {
+        path: 'Notes/Entry.md',
+        rev: '2-test',
+        replacements: [4],
+        afterSnapshot: 'succeeded',
+      },
+      saved: 'X😀XX😀X',
       writes: 1,
     })
   })

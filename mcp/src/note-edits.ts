@@ -114,10 +114,8 @@ const applyRegexEdit = (
 
     if (matchedText.length === 0) {
       regex.lastIndex = match.index + 1
-      if (start === content.length) break
     } else {
       regex.lastIndex = endCodePoint
-      if (end === content.length) break
     }
     match = regex.exec(content)
   }
