@@ -33,7 +33,7 @@ const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
   ],
   [
     'revision_unavailable',
-    'Note revision is unavailable. Fetch the note again.',
+    'Note revision is unavailable. Retry after LiveSync refreshes the note.',
   ],
   ['secret_pattern', 'The note matches a configured secret pattern.'],
   ['nul_character', 'The note contains an unsupported NUL character.'],
