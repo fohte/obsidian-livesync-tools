@@ -72,6 +72,7 @@ docker run --rm \
 Pass `daemon` to monitor CouchDB changes. The daemon runs a backup on startup, debounces changes using `BACKUP_DEBOUNCE_MS` and `BACKUP_MAX_WAIT_MS`, and also runs a daily backup.
 
 When `BACKUP_SNAPSHOT_PORT` is set, `POST /snapshots` accepts a JSON body with `stage` (`before` or `after`) and `path`. The request waits for a new backup run and returns success only if the run pushed successfully or had no changes to commit. When the run creates a Git commit, it lists each handled request on a separate line. The endpoint is disabled by default and binds to loopback unless `BACKUP_SNAPSHOT_HOST` is set. It has no built-in authentication, so only expose it on a trusted network or behind an authenticated access boundary.
+It returns HTTP 503 with `snapshot_queue_full` when 100 requests are already waiting.
 
 To call it from the host, bind inside the container and publish the port only on host loopback:
 

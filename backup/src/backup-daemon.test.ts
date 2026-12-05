@@ -432,7 +432,37 @@ describe('BackupDaemon', () => {
     expectOutput(actual, expected)
   })
 
-  it('fails an active snapshot waiter immediately when the daemon stops', async () => {
+  it('fails queued snapshot waiters when the daemon stops', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const snapshot = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/stopping.md',
+    })
+    const stopping = gated.daemon.stop()
+    const result = await snapshot
+    const runRequestsWhileStopping = gated.runCalls.map(
+      ({ requests }) => requests,
+    )
+    gated.releaseInitialRun()
+    await startup
+    await stopping
+
+    const actual = {
+      result,
+      runRequestsWhileStopping,
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+    }
+    const expected = {
+      result: err(new Error('backup daemon stopped before snapshot')),
+      runRequestsWhileStopping: [[]],
+      runRequests: [[]],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns the active snapshot run result during shutdown', async () => {
     const gated = createGatedDaemon()
     const startup = gated.daemon.start()
     await gated.initialStarted
@@ -440,22 +470,29 @@ describe('BackupDaemon', () => {
     await startup
     const snapshot = gated.daemon.requestSnapshot({
       stage: 'after',
-      path: 'notes/stopping.md',
+      path: 'notes/active.md',
     })
     await gated.followUpStarted
-
+    let snapshotResolved = false
+    void snapshot.then(() => {
+      snapshotResolved = true
+    })
     const stopping = gated.daemon.stop()
-    const result = await snapshot
+    await Promise.resolve()
+    const resolvedBeforeRunFinished = snapshotResolved
     gated.releaseFollowUpRun()
+    const result = await snapshot
     await stopping
 
     const actual = {
+      resolvedBeforeRunFinished,
       result,
       runRequests: gated.runCalls.map(({ requests }) => requests),
     }
     const expected = {
-      result: err(new Error('backup daemon stopped before snapshot')),
-      runRequests: [[], [{ stage: 'after', path: 'notes/stopping.md' }]],
+      resolvedBeforeRunFinished: false,
+      result: ok(undefined),
+      runRequests: [[], [{ stage: 'after', path: 'notes/active.md' }]],
     }
     expectOutput(actual, expected)
   })

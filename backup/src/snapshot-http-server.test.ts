@@ -26,6 +26,56 @@ const expectOutput = (actual: unknown, expected: unknown): void => {
   expect(actual).toEqual(expected)
 }
 
+const createBlockedSnapshotServer = () => {
+  const runRequests: SnapshotRequest[][] = []
+  let releaseInitialRun: (() => void) | undefined
+  let initialRunStarted: (() => void) | undefined
+  const initialRun = new Promise<void>((resolve) => {
+    releaseInitialRun = resolve
+  })
+  const initialStarted = new Promise<void>((resolve) => {
+    initialRunStarted = resolve
+  })
+  const daemon = new BackupDaemon({
+    monitor: new StubMonitor(),
+    runBackup: async (requests) => {
+      runRequests.push([...requests])
+      initialRunStarted?.()
+      await initialRun
+      return ok(backupResult)
+    },
+    captureFailure: () => undefined,
+    logger,
+    debounceMs: 5_000,
+    maxWaitMs: 30_000,
+  })
+  const server = new SnapshotHttpServer(
+    daemon,
+    { host: '127.0.0.1', port: 0 },
+    logger,
+  )
+  const startup = daemon.start()
+  return {
+    daemon,
+    initialStarted,
+    releaseInitialRun: () => releaseInitialRun?.(),
+    runRequests,
+    server,
+    startServer: async () => {
+      const started = await server.start()
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        throw new Error('snapshot HTTP server did not bind to a TCP port')
+      }
+      return {
+        started,
+        url: `http://127.0.0.1:${address.port.toString()}/snapshots`,
+      }
+    },
+    startup,
+  }
+}
+
 describe('SnapshotHttpServer', () => {
   it('returns a status for each requested backup result', async () => {
     let runCount = 0
@@ -69,12 +119,6 @@ describe('SnapshotHttpServer', () => {
         body: JSON.stringify({ stage: 'before', path: 'notes/example.md' }),
       })
       const successfulBody = await successfulResponse.json()
-      const oversizedResponse = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ stage: 'before', path: 'x'.repeat(8_192) }),
-      })
-      const oversizedBody = await oversizedResponse.json()
 
       const actual = {
         started: startResult,
@@ -82,7 +126,6 @@ describe('SnapshotHttpServer', () => {
         responses: [
           { status: failedResponse.status, body: failedBody },
           { status: successfulResponse.status, body: successfulBody },
-          { status: oversizedResponse.status, body: oversizedBody },
         ],
       }
       const expected = {
@@ -95,7 +138,6 @@ describe('SnapshotHttpServer', () => {
         responses: [
           { status: 500, body: { error: 'snapshot_failed' } },
           { status: 200, body: { ok: true } },
-          { status: 413, body: { error: 'request_too_large' } },
         ],
       }
       expectOutput(actual, expected)
@@ -105,22 +147,12 @@ describe('SnapshotHttpServer', () => {
     }
   })
 
-  it('returns 503 when the snapshot queue is full', async () => {
+  it('returns 413 for oversized request bodies', async () => {
     const runRequests: SnapshotRequest[][] = []
-    let releaseInitial: (() => void) | undefined
-    let initialRunStarted: (() => void) | undefined
-    const initialRun = new Promise<void>((resolve) => {
-      releaseInitial = resolve
-    })
-    const initialStarted = new Promise<void>((resolve) => {
-      initialRunStarted = resolve
-    })
     const daemon = new BackupDaemon({
       monitor: new StubMonitor(),
       runBackup: async (requests) => {
         runRequests.push([...requests])
-        initialRunStarted?.()
-        await initialRun
         return ok(backupResult)
       },
       captureFailure: () => undefined,
@@ -128,21 +160,14 @@ describe('SnapshotHttpServer', () => {
       debounceMs: 5_000,
       maxWaitMs: 30_000,
     })
-    const startup = daemon.start()
-    await initialStarted
-    const waiting = Array.from({ length: 100 }, (_, index) =>
-      daemon.requestSnapshot({
-        stage: 'after',
-        path: `notes/${index.toString()}.md`,
-      }),
-    )
+    await daemon.start()
     const server = new SnapshotHttpServer(
       daemon,
       { host: '127.0.0.1', port: 0 },
       logger,
     )
     try {
-      const startResult = await server.start()
+      const started = await server.start()
       const address = server.address()
       if (address === null || typeof address === 'string') {
         throw new Error('snapshot HTTP server did not bind to a TCP port')
@@ -152,16 +177,52 @@ describe('SnapshotHttpServer', () => {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ stage: 'before', path: 'notes/overflow.md' }),
+          body: JSON.stringify({ stage: 'before', path: 'x'.repeat(8_192) }),
         },
       )
       const body = await response.json()
-      releaseInitial?.()
-      await startup
+
+      const actual = {
+        started,
+        runRequests,
+        response: { status: response.status, body },
+      }
+      const expected = {
+        started: ok(undefined),
+        runRequests: [[]],
+        response: { status: 413, body: { error: 'request_too_large' } },
+      }
+      expectOutput(actual, expected)
+    } finally {
+      await daemon.stop()
+      await server.stop()
+    }
+  })
+
+  it('returns 503 when the snapshot queue is full', async () => {
+    const blocked = createBlockedSnapshotServer()
+    let waiting: Promise<unknown>[] = []
+    try {
+      await blocked.initialStarted
+      waiting = Array.from({ length: 100 }, (_, index) =>
+        blocked.daemon.requestSnapshot({
+          stage: 'after',
+          path: `notes/${index.toString()}.md`,
+        }),
+      )
+      const { started, url } = await blocked.startServer()
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ stage: 'before', path: 'notes/overflow.md' }),
+      })
+      const body = await response.json()
+      blocked.releaseInitialRun()
+      await blocked.startup
       const waitingResults = await Promise.all(waiting)
       const actual = {
-        started: startResult,
-        runRequests,
+        started,
+        runRequests: blocked.runRequests,
         waitingResults,
         status: response.status,
         body,
@@ -181,78 +242,48 @@ describe('SnapshotHttpServer', () => {
       }
       expectOutput(actual, expected)
     } finally {
-      releaseInitial?.()
-      await startup
+      blocked.releaseInitialRun()
+      await blocked.startup
       await Promise.all(waiting)
-      await server.stop()
-      await daemon.stop()
+      await blocked.daemon.stop()
+      await blocked.server.stop()
     }
   })
 
   it('fails waiting HTTP requests before closing during shutdown', async () => {
-    const runRequests: SnapshotRequest[][] = []
-    let releaseInitial: (() => void) | undefined
-    let initialRunStarted: (() => void) | undefined
+    const blocked = createBlockedSnapshotServer()
     let snapshotRequestQueued: (() => void) | undefined
-    const initialRun = new Promise<void>((resolve) => {
-      releaseInitial = resolve
-    })
-    const initialStarted = new Promise<void>((resolve) => {
-      initialRunStarted = resolve
-    })
     const requestQueued = new Promise<void>((resolve) => {
       snapshotRequestQueued = resolve
     })
-    const daemon = new BackupDaemon({
-      monitor: new StubMonitor(),
-      runBackup: async (requests) => {
-        runRequests.push([...requests])
-        initialRunStarted?.()
-        await initialRun
-        return ok(backupResult)
+    const originalRequestSnapshot = blocked.daemon.requestSnapshot.bind(
+      blocked.daemon,
+    )
+    vi.spyOn(blocked.daemon, 'requestSnapshot').mockImplementation(
+      (request) => {
+        const result = originalRequestSnapshot(request)
+        snapshotRequestQueued?.()
+        return result
       },
-      captureFailure: () => undefined,
-      logger,
-      debounceMs: 5_000,
-      maxWaitMs: 30_000,
-    })
-    const originalRequestSnapshot = daemon.requestSnapshot.bind(daemon)
-    vi.spyOn(daemon, 'requestSnapshot').mockImplementation((request) => {
-      const result = originalRequestSnapshot(request)
-      snapshotRequestQueued?.()
-      return result
-    })
-    const startup = daemon.start()
-    await initialStarted
-    const server = new SnapshotHttpServer(
-      daemon,
-      { host: '127.0.0.1', port: 0 },
-      logger,
     )
     let daemonStopping: Promise<void> | undefined
     try {
-      const startResult = await server.start()
-      const address = server.address()
-      if (address === null || typeof address === 'string') {
-        throw new Error('snapshot HTTP server did not bind to a TCP port')
-      }
-      const responsePromise = fetch(
-        `http://127.0.0.1:${address.port.toString()}/snapshots`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ stage: 'after', path: 'notes/stopping.md' }),
-        },
-      )
+      await blocked.initialStarted
+      const { started, url } = await blocked.startServer()
+      const responsePromise = fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ stage: 'after', path: 'notes/stopping.md' }),
+      })
       await requestQueued
-      daemonStopping = daemon.stop()
+      daemonStopping = blocked.daemon.stop()
       const response = await responsePromise
       const body = await response.json()
-      await server.stop()
+      await blocked.server.stop()
 
       const actual = {
-        started: startResult,
-        runRequests,
+        started,
+        runRequests: blocked.runRequests,
         response: { status: response.status, body },
       }
       const expected = {
@@ -262,14 +293,14 @@ describe('SnapshotHttpServer', () => {
       }
       expectOutput(actual, expected)
     } finally {
-      releaseInitial?.()
-      await startup
+      blocked.releaseInitialRun()
+      await blocked.startup
       if (daemonStopping) {
         await daemonStopping
       } else {
-        await daemon.stop()
+        await blocked.daemon.stop()
       }
-      await server.stop()
+      await blocked.server.stop()
     }
   })
 })
