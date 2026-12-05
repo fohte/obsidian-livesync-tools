@@ -138,10 +138,23 @@ export class LiveVaultIndex {
       if (path.length === 0 || file.deleted === true || file.type !== 'plain') {
         continue
       }
-      const id = await this.dfm.path2id(path)
+      const idResult = await ResultAsync.fromPromise(
+        this.dfm.path2id(path),
+        toError,
+      )
+      const id = idResult.match(
+        (value) => value,
+        (error) => {
+          this.logger.error('mcp_index_initial_id_failed', {
+            kind: classifyErrorKind(error),
+          })
+          return undefined
+        },
+      )
+      if (id === undefined) continue
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) {
-        initialRefreshes.push(this.refresh(id))
+        initialRefreshes.push(this.refreshDuringStartup(id))
         if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
           await Promise.all(initialRefreshes)
           initialRefreshes.length = 0
@@ -153,7 +166,7 @@ export class LiveVaultIndex {
     this.loading = false
     const pending = [...this.pendingIds]
     this.pendingIds.clear()
-    for (const id of pending) await this.refresh(id)
+    for (const id of pending) await this.refreshDuringStartup(id)
   }
 
   private watchChanges(since: string | number = this.lastSequence): void {
@@ -226,6 +239,17 @@ export class LiveVaultIndex {
     }
     this.pathsById.set(id, path)
     this.index.upsert(path, entry.data.join(''), entry._rev)
+  }
+
+  private async refreshDuringStartup(id: string): Promise<void> {
+    await ResultAsync.fromPromise(this.refresh(id), toError).match(
+      () => undefined,
+      (error) => {
+        this.logger.error('mcp_index_initial_refresh_failed', {
+          kind: classifyErrorKind(error),
+        })
+      },
+    )
   }
 
   private queueRefresh(id: string): Promise<void> {

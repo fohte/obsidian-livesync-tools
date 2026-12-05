@@ -65,6 +65,9 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
   readonly files = new Map<string, VaultFile>()
   readonly initialFiles: (false | VaultFile)[]
+  readonly pathIds = new Map<string, string>()
+  readonly getByIdErrors = new Map<string, Error>()
+  enumerationDelayMs = 0
   delayedRead: Promise<false | VaultFile> | undefined
   readCount = 0
   closed = false
@@ -84,24 +87,33 @@ class FakeLivesyncClient implements LiveVaultClient {
 
   getById(id: string): Promise<false | VaultFile> {
     this.readCount += 1
+    const error = this.getByIdErrors.get(id)
+    if (error !== undefined) return Promise.reject(error)
     if (this.delayedRead !== undefined) {
       const delayedRead = this.delayedRead
       this.delayedRead = undefined
       return delayedRead
     }
-    const file = this.files.get(id)
+    const path =
+      [...this.pathIds].find(([, pathId]) => pathId === id)?.[0] ?? id
+    const file = this.files.get(path)
     return Promise.resolve(
       file === undefined ? false : { ...file, _rev: file._rev ?? '1-test' },
     )
   }
 
   path2id(path: string): Promise<string> {
-    return Promise.resolve(path)
+    return Promise.resolve(this.pathIds.get(path) ?? path)
   }
 
   async *enumerateAllNormalDocs(): AsyncIterable<false | VaultFile> {
     for (const file of this.initialFiles) {
       yield file === false ? false : { ...file, _rev: file._rev ?? '1-test' }
+      if (this.enumerationDelayMs > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, this.enumerationDelayMs),
+        )
+      }
     }
   }
 
@@ -126,6 +138,57 @@ const couchdb = {
 } satisfies CouchDbConfig
 
 describe('LiveVaultIndex', () => {
+  it('continues startup when an enumerated note cannot be re-fetched', async () => {
+    const unavailableFile: VaultFile = {
+      path: 'Journal/Unavailable.md',
+      type: 'plain',
+      data: ['This note cannot be re-fetched.'],
+    }
+    const availableFile: VaultFile = {
+      path: 'Journal/Available.md',
+      type: 'plain',
+      data: ['This note remains indexed.'],
+    }
+    const failedId = 'f%3Aderived-unavailable'
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      unavailableFile,
+      availableFile,
+    ])
+    client.pathIds.set(unavailableFile.path, failedId)
+    client.getByIdErrors.set(
+      failedId,
+      Object.assign(new Error('missing document'), { name: 'not_found' }),
+    )
+    client.enumerationDelayMs = 25
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      notes: index.listNotes(),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      notes: [
+        {
+          id: 'Journal/Available.md',
+          title: 'Available',
+          url: 'obsidian://open?file=Journal%2FAvailable.md',
+          tags: [],
+        },
+      ],
+      errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
+    })
+  })
+
   it('loads Markdown notes and applies changes after startup', async () => {
     const initialFile: VaultFile = {
       path: 'Journal/Welcome.md',
