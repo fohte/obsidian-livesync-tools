@@ -19,6 +19,7 @@ vi.mock('livesync', () => ({
 type VaultFile = {
   readonly path: string
   readonly data: string[]
+  readonly _rev?: string
   readonly type?: string
   readonly deleted?: boolean
 }
@@ -75,7 +76,9 @@ class FakeLivesyncClient implements LiveVaultClient {
     this.liveSyncLocalDB = { localDatabase: database }
     this.initialFiles = initialFiles
     for (const file of initialFiles) {
-      if (file !== false) this.files.set(file.path, file)
+      if (file !== false) {
+        this.files.set(file.path, { ...file, _rev: file._rev ?? '1-test' })
+      }
     }
   }
 
@@ -86,7 +89,10 @@ class FakeLivesyncClient implements LiveVaultClient {
       this.delayedRead = undefined
       return delayedRead
     }
-    return Promise.resolve(this.files.get(id) ?? false)
+    const file = this.files.get(id)
+    return Promise.resolve(
+      file === undefined ? false : { ...file, _rev: file._rev ?? '1-test' },
+    )
   }
 
   path2id(path: string): Promise<string> {
@@ -94,7 +100,9 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
 
   async *enumerateAllNormalDocs(): AsyncIterable<false | VaultFile> {
-    for (const file of this.initialFiles) yield file
+    for (const file of this.initialFiles) {
+      yield file === false ? false : { ...file, _rev: file._rev ?? '1-test' }
+    }
   }
 
   close(): Promise<void> {
@@ -232,11 +240,12 @@ describe('LiveVaultIndex', () => {
           title: 'Welcome',
           url: 'obsidian://open?file=Journal%2FWelcome.md',
           text: '---\ntitle: Welcome\ntags: [daily]\n---\nA walking route for today. #travel',
+          rev: '1-test',
           snippetSource: 'A walking route for today. #travel',
           tags: ['daily', 'travel'],
         },
       },
-      readsBeforeStaleRead: 1,
+      readsBeforeStaleRead: 2,
       afterUpdate: {
         search: [
           {
@@ -253,6 +262,7 @@ describe('LiveVaultIndex', () => {
           title: 'Welcome',
           url: 'obsidian://open?file=Journal%2FWelcome.md',
           text: 'The deployment is the current revision. ***REDACTED*** is private.',
+          rev: '1-test',
           snippetSource:
             'The deployment is the current revision. ***REDACTED*** is private.',
           tags: [],

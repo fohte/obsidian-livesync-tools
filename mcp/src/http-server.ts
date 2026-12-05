@@ -6,15 +6,17 @@ import { ResultAsync } from 'neverthrow'
 import { SafeLogger } from '#logger'
 import { createMcpServer } from '#tools'
 import type { VaultIndex } from '#vault-index'
+import type { NoteWriter } from '#write-service'
 
 export const createHttpApp = (
   index: VaultIndex,
   host: string,
   logger = new SafeLogger(),
+  writer?: NoteWriter,
 ): Express => {
   const app = createMcpExpressApp({ host })
   app.all('/mcp', (request, response) => {
-    const server = createMcpServer(index)
+    const server = createMcpServer(index, writer)
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,
     })

@@ -17,6 +17,7 @@ describe('VaultIndex', () => {
         '---',
         'The deployment token: abc123 is private.',
       ].join('\n'),
+      '1-test',
     )
 
     const result = (): unknown => ({
@@ -45,6 +46,7 @@ describe('VaultIndex', () => {
           '---',
           'The deployment ***REDACTED*** is private.',
         ].join('\n'),
+        rev: '1-test',
         snippetSource: 'The deployment ***REDACTED*** is private.',
         tags: ['planning', 'work'],
       },
@@ -56,8 +58,8 @@ describe('VaultIndex', () => {
       paths: ['Private/**'],
       secretPatterns: [],
     })
-    index.upsert('Private/Hidden.md', 'hidden note #secret')
-    index.upsert('Public/Visible.md', 'visible note #daily')
+    index.upsert('Private/Hidden.md', 'hidden note #secret', '1-test')
+    index.upsert('Public/Visible.md', 'visible note #daily', '1-test')
 
     const output = (): unknown => ({
       search: index.search('hidden'),
@@ -81,8 +83,8 @@ describe('VaultIndex', () => {
 
   it('ranks matches in titles and paths ahead of body-only matches', () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
-    index.upsert('Notes/Body.md', 'A garden grows near the window.')
-    index.upsert('Gardens/Notes.md', 'A notebook for planting ideas.')
+    index.upsert('Notes/Body.md', 'A garden grows near the window.', '1-test')
+    index.upsert('Gardens/Notes.md', 'A notebook for planting ideas.', '1-test')
 
     expect(index.search('garden')).toEqual([
       {

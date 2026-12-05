@@ -19,6 +19,7 @@
     "express": "5.2.1",
     "livesync": "workspace:*",
     "neverthrow": "8.2.0",
+    "re2-wasm": "1.0.2",
     "zod": "4.6.7"
   },
   "devDependencies": {

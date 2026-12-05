@@ -1,10 +1,13 @@
 import '#bootstrap'
 
+import { LivesyncRevisionWriter } from 'livesync/revision-writer'
+
 import { loadMcpConfig } from '#config'
 import { createHttpApp } from '#http-server'
 import { LiveVaultIndex } from '#live-vault'
 import { SafeLogger } from '#logger'
 import { VaultIndex } from '#vault-index'
+import { NoteWriter } from '#write-service'
 
 const logger = new SafeLogger()
 const configResult = loadMcpConfig()
@@ -26,7 +29,17 @@ if (configResult.isErr()) {
     }
     process.exitCode = 1
   } else {
-    const app = createHttpApp(index, config.host, logger)
+    const writer =
+      config.writeEnabled && config.snapshotUrl !== undefined
+        ? new NoteWriter({
+            backend: new LivesyncRevisionWriter(config.couchdb),
+            exclude: config.exclude,
+            snapshotUrl: config.snapshotUrl,
+            index,
+            logger,
+          })
+        : undefined
+    const app = createHttpApp(index, config.host, logger, writer)
     app.listen(config.port, config.host, () => {
       logger.info('mcp_server_started')
     })

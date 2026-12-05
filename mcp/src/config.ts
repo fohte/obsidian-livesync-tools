@@ -6,6 +6,8 @@ import { ConfigError } from '#errors'
 export interface McpConfig {
   readonly couchdb: CouchDbConfig
   readonly exclude: ExcludeConfig
+  readonly writeEnabled: boolean
+  readonly snapshotUrl: string | undefined
   readonly host: string
   readonly port: number
 }
@@ -59,6 +61,20 @@ export const loadMcpConfig = (
     return err(new ConfigError('PORT must be an integer between 1 and 65535'))
   }
   const obfuscatePassphrase = env['LIVESYNC_OBFUSCATE_PASSPHRASE']
+  const snapshotUrl = env['MCP_SNAPSHOT_URL']
+  if (snapshotUrl !== undefined && snapshotUrl.length > 0) {
+    const parsedUrl = Result.fromThrowable(
+      () => new URL(snapshotUrl),
+      () => new ConfigError('MCP_SNAPSHOT_URL must be a valid HTTP URL'),
+    )()
+    if (
+      parsedUrl.isErr() ||
+      (parsedUrl.value.protocol !== 'http:' &&
+        parsedUrl.value.protocol !== 'https:')
+    ) {
+      return err(new ConfigError('MCP_SNAPSHOT_URL must be a valid HTTP URL'))
+    }
+  }
   return ok({
     couchdb: {
       url,
@@ -88,6 +104,11 @@ export const loadMcpConfig = (
       paths: optionalList(env, 'EXCLUDE_PATHS'),
       secretPatterns: optionalList(env, 'EXCLUDE_SECRET_PATTERNS'),
     },
+    writeEnabled: env['MCP_WRITE_ENABLED'] === 'true',
+    snapshotUrl:
+      snapshotUrl === undefined || snapshotUrl.length === 0
+        ? undefined
+        : snapshotUrl,
     host:
       env['HOST'] === undefined || env['HOST'].length === 0
         ? '127.0.0.1'
