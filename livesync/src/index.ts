@@ -5,7 +5,6 @@ export { ExcludeFilter } from '#exclude'
 export { createLivesyncClient } from '#livesync-client'
 export { waitForLivesyncReady } from '#ready'
 export type {
-  LivesyncRevisionWriterOptions,
   LivesyncVaultState,
   LivesyncWriterOperation,
 } from '#revision-writer'

@@ -3,54 +3,119 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(
   (): {
-    writerOptions: { readonly requireExistingSalt?: boolean } | undefined
-    putResult: 'success' | 'conflict'
-    readResult: 'success' | 'timeout'
+    readResult: 'success' | 'connect'
+    readRevisionResult: 'success' | 'error'
+    putResult: 'success' | 'conflict' | 'error'
+    deleteResult: 'success' | 'conflict' | 'error'
+    closeResult: 'success' | 'error'
   } => ({
-    writerOptions: undefined,
-    putResult: 'success',
     readResult: 'success',
+    readRevisionResult: 'success',
+    putResult: 'success',
+    deleteResult: 'success',
+    closeResult: 'success',
   }),
 )
 
 vi.mock('livesync/revision-writer', () => {
-  class LivesyncRevisionConflictError extends Error {}
+  class LivesyncRevisionWriterError extends Error {
+    constructor(
+      message: string,
+      readonly path: string | undefined,
+      readonly operation:
+        'connect' | 'read' | 'revision_check' | 'write' | 'delete' | 'close',
+      cause: unknown,
+    ) {
+      super(message, { cause })
+      this.name = new.target.name
+    }
+  }
+
+  class LivesyncRevisionConflictError extends LivesyncRevisionWriterError {
+    constructor(path: string, operation: 'write' | 'delete') {
+      super(
+        'LiveSync file revision changed',
+        path,
+        operation,
+        new Error('revision changed'),
+      )
+    }
+  }
 
   class LivesyncRevisionWriter {
-    constructor(
-      _config: unknown,
-      options: { readonly requireExistingSalt?: boolean },
-    ) {
-      state.writerOptions = options
-    }
-
-    async read() {
-      if (state.readResult === 'timeout') {
+    async read(path: string) {
+      if (state.readResult === 'connect') {
         return err(
-          new Error('failed to read a LiveSync file', {
-            cause: new Error('timed out after 120000ms waiting for CouchDB'),
-          }),
+          new LivesyncRevisionWriterError(
+            'connection unavailable',
+            path,
+            'connect',
+            new Error('readiness timeout'),
+          ),
         )
       }
       return ok({ content: undefined, rev: undefined })
     }
 
-    async readRevision() {
+    async readRevision(path: string) {
+      if (state.readRevisionResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'read revision failed',
+            path,
+            'revision_check',
+            new Error('revision unavailable'),
+          ),
+        )
+      }
       return ok(undefined)
     }
 
-    async put() {
+    async put(path: string) {
       if (state.putResult === 'conflict') {
-        return err(new LivesyncRevisionConflictError())
+        return err(new LivesyncRevisionConflictError(path, 'write'))
+      }
+      if (state.putResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'write failed',
+            path,
+            'write',
+            new Error('write unavailable'),
+          ),
+        )
       }
       return ok(true)
     }
 
-    async delete() {
+    async delete(path: string) {
+      if (state.deleteResult === 'conflict') {
+        return err(new LivesyncRevisionConflictError(path, 'delete'))
+      }
+      if (state.deleteResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'delete failed',
+            path,
+            'delete',
+            new Error('delete unavailable'),
+          ),
+        )
+      }
       return ok(true)
     }
 
     async close() {
+      if (state.closeResult === 'error') {
+        return err(
+          new LivesyncRevisionWriterError(
+            'close failed',
+            undefined,
+            'close',
+            new Error('close unavailable'),
+          ),
+        )
+      }
       return ok(undefined)
     }
   }
@@ -61,9 +126,11 @@ vi.mock('livesync/revision-writer', () => {
 const { LivesyncApplyStore } = await import('#apply-vault')
 
 beforeEach(() => {
-  state.writerOptions = undefined
-  state.putResult = 'success'
   state.readResult = 'success'
+  state.readRevisionResult = 'success'
+  state.putResult = 'success'
+  state.deleteResult = 'success'
+  state.closeResult = 'success'
 })
 
 const couchdbConfig = () => ({
@@ -79,17 +146,9 @@ const couchdbConfig = () => ({
 })
 
 describe('LivesyncApplyStore', () => {
-  it('requires an existing salt for apply writes', () => {
-    state.writerOptions = undefined
-    new LivesyncApplyStore(couchdbConfig())
-
-    expect(state.writerOptions).toEqual({ requireExistingSalt: true })
-  })
-
-  it('maps a revision conflict to an apply retry', async () => {
+  it('maps a write revision conflict to an apply retry', async () => {
     state.putResult = 'conflict'
     const store = new LivesyncApplyStore(couchdbConfig())
-
     const result = await store.put(
       'notes/example.md',
       Buffer.from('content'),
@@ -100,14 +159,88 @@ describe('LivesyncApplyStore', () => {
       (value) => ({ kind: 'ok' as const, value }),
       (error) => ({ kind: 'err' as const, name: error.name }),
     )
-
     expect(summary).toEqual({ kind: 'ok', value: false })
   })
 
-  it('preserves connect context when the writer readiness wait times out', async () => {
-    state.readResult = 'timeout'
+  it('maps a delete revision conflict to an apply retry', async () => {
+    state.deleteResult = 'conflict'
     const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.delete('notes/example.md', 'expected-revision')
 
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({ kind: 'err' as const, name: error.name }),
+    )
+    expect(summary).toEqual({ kind: 'ok', value: false })
+  })
+
+  it('maps an ordinary write error to LivesyncWriteError with its cause', async () => {
+    state.putResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.put(
+      'notes/example.md',
+      Buffer.from('content'),
+      'expected-revision',
+    )
+
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
+    )
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncWriteError',
+      message: 'failed to update a LiveSync file',
+      context: { path: 'notes/example.md', operation: 'write' },
+      originalCause: { name: 'Error', message: 'write unavailable' },
+    })
+  })
+
+  it('maps an ordinary delete error to LivesyncWriteError with its cause', async () => {
+    state.deleteResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.delete('notes/example.md', 'expected-revision')
+
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+        originalCause:
+          'originalCause' in error && error.originalCause instanceof Error
+            ? {
+                name: error.originalCause.name,
+                message: error.originalCause.message,
+              }
+            : undefined,
+      }),
+    )
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'LivesyncWriteError',
+      message: 'failed to update a LiveSync file',
+      context: { path: 'notes/example.md', operation: 'delete' },
+      originalCause: { name: 'Error', message: 'delete unavailable' },
+    })
+  })
+
+  it('preserves connect context when the writer readiness wait times out', async () => {
+    state.readResult = 'connect'
+    const store = new LivesyncApplyStore(couchdbConfig())
     const result = await store.read('notes/unavailable.md')
     const summary = result.match(
       (value) => ({ kind: 'ok' as const, value }),
@@ -122,8 +255,52 @@ describe('LivesyncApplyStore', () => {
     expect(summary).toEqual({
       kind: 'err',
       name: 'ApplyError',
-      message: 'timed out after 120000ms waiting for CouchDB',
+      message: 'connection unavailable',
       context: { path: 'notes/unavailable.md', operation: 'connect' },
+    })
+  })
+
+  it('maps readRevision errors to the revision check context', async () => {
+    state.readRevisionResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.readRevision('notes/example.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+      }),
+    )
+
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'failed to read a LiveSync revision',
+      context: { path: 'notes/example.md', operation: 'revision_check' },
+    })
+  })
+
+  it('maps close errors to the close context', async () => {
+    state.closeResult = 'error'
+    const store = new LivesyncApplyStore(couchdbConfig())
+    const result = await store.close()
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+      }),
+    )
+
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'failed to close the LiveSync connection',
+      context: { operation: 'close' },
     })
   })
 })

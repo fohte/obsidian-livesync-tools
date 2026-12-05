@@ -1,6 +1,7 @@
 import {
   LivesyncRevisionConflictError,
   LivesyncRevisionWriter,
+  type LivesyncRevisionWriterError,
 } from 'livesync/revision-writer'
 import { err, ok, type Result } from 'neverthrow'
 
@@ -31,20 +32,17 @@ class LivesyncWriteError extends ApplyError {
 }
 
 const asApplyReadError = (
-  error: Error & { readonly cause?: unknown },
+  error: LivesyncRevisionWriterError,
   path: string,
 ): ApplyError => {
-  if (
-    error.cause instanceof Error &&
-    error.cause.message.startsWith('timed out after ')
-  ) {
-    return new ApplyError(error.cause.message, { path, operation: 'connect' })
+  if (error.operation === 'connect') {
+    return new ApplyError(error.message, { path, operation: 'connect' })
   }
   return new LivesyncReadError(error.cause, path)
 }
 
 const asApplyWriteError = (
-  error: Error & { readonly cause?: unknown },
+  error: LivesyncRevisionWriterError,
   path: string,
   operation: 'write' | 'delete',
 ): LivesyncWriteError => new LivesyncWriteError(error.cause, path, operation)
@@ -53,9 +51,7 @@ export class LivesyncApplyStore implements ApplyStore {
   private readonly writer: LivesyncRevisionWriter
 
   constructor(config: BackupConfig['couchdb']) {
-    this.writer = new LivesyncRevisionWriter(config, {
-      requireExistingSalt: true,
-    })
+    this.writer = new LivesyncRevisionWriter(config)
   }
 
   async read(path: string): Promise<Result<VaultState, ApplyError>> {

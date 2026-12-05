@@ -37,7 +37,7 @@ export interface LivesyncVaultState {
 }
 
 export type LivesyncWriterOperation =
-  'read' | 'revision_check' | 'write' | 'delete' | 'close'
+  'connect' | 'read' | 'revision_check' | 'write' | 'delete' | 'close'
 
 export class LivesyncRevisionWriterError extends BoundaryError {
   constructor(
@@ -56,10 +56,7 @@ export class LivesyncRevisionConflictError extends LivesyncRevisionWriterError {
   }
 }
 
-export interface LivesyncRevisionWriterOptions {
-  readonly requireExistingSalt?: boolean
-}
-
+// The backup reader only scans UTF-8 text entries for configured secrets.
 const isPlainTextContent = (content: Buffer): boolean =>
   !content.includes(0) && isUtf8(content)
 
@@ -85,13 +82,17 @@ const createWriterError = (
     return new LivesyncRevisionConflictError(path, operation, cause)
   }
   const message =
-    operation === 'revision_check'
-      ? 'failed to read a LiveSync revision'
-      : operation === 'close'
-        ? 'failed to close the LiveSync connection'
-        : operation === 'read'
-          ? 'failed to read a LiveSync file'
-          : 'failed to update a LiveSync file'
+    operation === 'connect'
+      ? cause instanceof Error
+        ? cause.message
+        : 'failed to connect to CouchDB'
+      : operation === 'revision_check'
+        ? 'failed to read a LiveSync revision'
+        : operation === 'close'
+          ? 'failed to close the LiveSync connection'
+          : operation === 'read'
+            ? 'failed to read a LiveSync file'
+            : 'failed to update a LiveSync file'
   return new LivesyncRevisionWriterError(message, path, operation, cause)
 }
 
@@ -128,34 +129,35 @@ export class LivesyncRevisionWriter {
   // The revision guard patches localDatabase.put, so concurrent writes could use the wrong expected revision.
   private writeQueue: Promise<void> = Promise.resolve()
 
-  constructor(
-    config: CouchDbConfig,
-    options: LivesyncRevisionWriterOptions = {},
-  ) {
-    this.dfm = createLivesyncClient(config, {
-      requireExistingSalt: options.requireExistingSalt ?? true,
-    })
+  constructor(config: CouchDbConfig) {
+    this.dfm = createLivesyncClient(config, { requireExistingSalt: true })
   }
 
-  private waitForReady(): Promise<void> {
-    return waitForLivesyncReady(
-      this.dfm.ready.promise,
-      READY_TIMEOUT_MS,
-      (timeoutMs) =>
-        new Error(
-          `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-        ),
+  private async waitForReady(
+    path: string,
+  ): Promise<Result<void, LivesyncRevisionWriterError>> {
+    const result = await ResultAsync.fromPromise(
+      waitForLivesyncReady(
+        this.dfm.ready.promise,
+        READY_TIMEOUT_MS,
+        (timeoutMs) =>
+          new Error(
+            `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
+          ),
+      ),
+      (cause: unknown) => createWriterError(cause, path, 'connect'),
     )
+    return result.map(() => undefined)
   }
 
   async read(
     path: string,
   ): Promise<Result<LivesyncVaultState, LivesyncRevisionWriterError>> {
+    const readyResult = await this.waitForReady(path)
+    if (readyResult.isErr()) return err(readyResult.error)
+
     const idResult = await ResultAsync.fromPromise(
-      (async (): Promise<string> => {
-        await this.waitForReady()
-        return this.dfm.path2id(path)
-      })(),
+      this.dfm.path2id(path),
       (cause: unknown) => createWriterError(cause, path, 'read'),
     )
     if (idResult.isErr()) return err(idResult.error)
@@ -200,9 +202,11 @@ export class LivesyncRevisionWriter {
   async readRevision(
     path: string,
   ): Promise<Result<string | undefined, LivesyncRevisionWriterError>> {
+    const readyResult = await this.waitForReady(path)
+    if (readyResult.isErr()) return err(readyResult.error)
+
     const result = await ResultAsync.fromPromise(
       (async (): Promise<string | undefined> => {
-        await this.waitForReady()
         const id = await this.dfm.path2id(path)
         const raw = await this.dfm.rawGet<RawEntry>(id)
         return raw === false ? undefined : raw._rev
@@ -219,9 +223,11 @@ export class LivesyncRevisionWriter {
     ctime?: number,
   ): Promise<Result<boolean, LivesyncRevisionWriterError>> {
     return this.enqueueWrite(async () => {
+      const readyResult = await this.waitForReady(path)
+      if (readyResult.isErr()) return err(readyResult.error)
+
       const result = await ResultAsync.fromPromise(
         (async (): Promise<boolean> => {
-          await this.waitForReady()
           const id = await this.dfm.path2id(path)
           const plainText = isPlainTextContent(content)
           const blob = new Blob([new Uint8Array(content)], {
@@ -268,9 +274,11 @@ export class LivesyncRevisionWriter {
     if (expectedRevision === undefined) return Promise.resolve(ok(false))
 
     return this.enqueueWrite(async () => {
+      const readyResult = await this.waitForReady(path)
+      if (readyResult.isErr()) return err(readyResult.error)
+
       const result = await ResultAsync.fromPromise(
         (async (): Promise<boolean> => {
-          await this.waitForReady()
           return this.dfm.liveSyncLocalDB.deleteDBEntry(path, {
             rev: expectedRevision,
           })

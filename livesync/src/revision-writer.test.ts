@@ -337,9 +337,9 @@ describe('LivesyncRevisionWriter', () => {
       result: {
         kind: 'error',
         name: 'LivesyncRevisionWriterError',
-        message: 'failed to read a LiveSync file',
+        message: 'timed out after 120000ms waiting for CouchDB',
         path: 'notes/timeout.md',
-        operation: 'read',
+        operation: 'connect',
       },
     })
   })
@@ -495,17 +495,33 @@ describe('LivesyncRevisionWriter', () => {
       (error) => ({
         kind: 'err' as const,
         name: error.name,
+        message: error.message,
         conflict: error instanceof LivesyncRevisionConflictError,
         path: error.path,
         operation: error.operation,
+        cause:
+          error.cause instanceof Error
+            ? {
+                name: error.cause.name,
+                message: error.cause.message,
+                status:
+                  'status' in error.cause ? error.cause.status : undefined,
+              }
+            : error.cause,
       }),
     )
     expect(outcome).toEqual({
       kind: 'err',
       name: 'LivesyncRevisionWriterError',
+      message: 'failed to update a LiveSync file',
       conflict: false,
       path: 'notes/unavailable.md',
       operation: 'write',
+      cause: {
+        name: 'Error',
+        message: 'database unavailable',
+        status: 500,
+      },
     })
   })
 
