@@ -274,7 +274,7 @@ describe('LiveVaultIndex', () => {
     client.pathIds.set(unavailableFile.path, failedId)
     client.getByIdErrors.set(
       failedId,
-      Object.assign(new Error('missing document'), { name: 'not_found' }),
+      Object.assign(new Error('missing document'), { status: 404 }),
     )
     client.enumerationDelayMs = 25
     const logger = {
@@ -477,5 +477,45 @@ describe('LiveVaultIndex', () => {
       clientClosed: true,
       closed: true,
     })
+  })
+
+  it('removes a note when getById rejects with a 404', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Removed.md',
+      type: 'plain',
+      data: ['A note removed from the vault.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+    const start = await vault.start()
+
+    client.files.delete(file.path)
+    client.getByIdErrors.set(
+      file.path,
+      Object.assign(new Error('missing document'), { status: 404 }),
+    )
+    database.feed?.emitChange({ id: file.path, seq: 42 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const output = (): unknown => ({
+      started: start.isOk(),
+      notes: index.listNotes(),
+      fetched: index.fetch(file.path),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      notes: [],
+      fetched: undefined,
+      errors: [],
+    })
+    await vault.close()
   })
 })
