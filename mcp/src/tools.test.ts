@@ -1,11 +1,11 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { ok } from 'neverthrow'
+import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { createMcpServer } from '#tools'
 import { VaultIndex } from '#vault-index'
-import { NoteWriter } from '#write-service'
+import { NoteWriter, type VaultWriteBackend } from '#write-service'
 
 describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {
@@ -207,7 +207,7 @@ describe('MCP tools', () => {
         path: 'Notes/Entry.md',
         rev: '1-test',
         content: 'replacement',
-        edits: [],
+        edits: [{ old_text: 'blue', new_text: 'green' }],
       },
     })
     const output = () => ({
@@ -230,6 +230,149 @@ describe('MCP tools', () => {
         isError: true,
       },
       writerCalls: 0,
+    })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('returns fixed messages for backend and snapshot errors', async () => {
+    let reads = 0
+    const put = vi.fn(async () => ok(true))
+    const backend: VaultWriteBackend = {
+      read: async () => {
+        reads += 1
+        return reads === 1
+          ? err(new Error('connect failed to couchdb.private.example:5984'))
+          : ok({ content: undefined, rev: undefined })
+      },
+      put,
+    }
+    const writer = new NoteWriter({
+      backend,
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index: new VaultIndex({ paths: [], secretPatterns: [] }),
+      logger: { error: () => undefined },
+      fetcher: async () =>
+        new Response('SyntaxError: private endpoint response', { status: 200 }),
+    })
+    const server = createMcpServer(
+      new VaultIndex({ paths: [], secretPatterns: [] }),
+      writer,
+    )
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const backendFailure = await client.callTool({
+      name: 'create_note',
+      arguments: { path: 'Notes/Entry.md', content: 'new note' },
+    })
+    const snapshotFailure = await client.callTool({
+      name: 'create_note',
+      arguments: { path: 'Notes/Entry.md', content: 'new note' },
+    })
+    const output = () => ({
+      backendFailure,
+      snapshotFailure,
+      putCalls: put.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      backendFailure: {
+        content: [
+          { type: 'text', text: 'Note write failed due to an internal error.' },
+        ],
+        isError: true,
+      },
+      snapshotFailure: {
+        content: [
+          {
+            type: 'text',
+            text: 'Before-write snapshot failed; no changes were made.',
+          },
+        ],
+        isError: true,
+      },
+      putCalls: 0,
+    })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('returns after-snapshot failure in a successful write result', async () => {
+    let content: Buffer | undefined
+    let revision: string | undefined
+    let snapshotCalls = 0
+    const backend: VaultWriteBackend = {
+      read: async () => ok({ content, rev: revision }),
+      put: async (_path, nextContent) => {
+        content = nextContent
+        revision = '1-test'
+        return ok(true)
+      },
+    }
+    const writer = new NoteWriter({
+      backend,
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index: new VaultIndex({ paths: [], secretPatterns: [] }),
+      logger: { error: () => undefined },
+      fetcher: async () => {
+        snapshotCalls += 1
+        return snapshotCalls === 1
+          ? new Response(JSON.stringify({ ok: true }), { status: 200 })
+          : new Response(JSON.stringify({ error: 'snapshot_failed' }), {
+              status: 500,
+            })
+      },
+    })
+    const server = createMcpServer(
+      new VaultIndex({ paths: [], secretPatterns: [] }),
+      writer,
+    )
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const result = await client.callTool({
+      name: 'create_note',
+      arguments: { path: 'Notes/Entry.md', content: 'new note' },
+    })
+    const output = () => ({
+      result,
+      saved: content?.toString('utf8'),
+      snapshotCalls,
+    })
+
+    expect(output()).toEqual({
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              path: 'Notes/Entry.md',
+              rev: '1-test',
+              replacements: [],
+              afterSnapshot: 'failed',
+            }),
+          },
+        ],
+        structuredContent: {
+          path: 'Notes/Entry.md',
+          rev: '1-test',
+          replacements: [],
+          afterSnapshot: 'failed',
+        },
+      },
+      saved: 'new note',
+      snapshotCalls: 2,
     })
 
     await client.close()

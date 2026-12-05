@@ -44,7 +44,7 @@ const snapshotResponse = (): Response =>
   new Response(JSON.stringify({ ok: true }), { status: 200 })
 
 const createWriter = (
-  backend = new MemoryBackend(),
+  backend: VaultWriteBackend = new MemoryBackend(),
   exclude = defaultExclude,
   fetcher: typeof fetch = async () => snapshotResponse(),
 ) => {
@@ -101,8 +101,18 @@ describe('NoteWriter', () => {
     })
 
     expect(output()).toEqual({
-      create: { path: 'Notes/Entry.md', rev: '1-test', replacements: [] },
-      append: { path: 'Notes/Entry.md', rev: '2-test', replacements: [] },
+      create: {
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        replacements: [],
+        afterSnapshot: 'succeeded',
+      },
+      append: {
+        path: 'Notes/Entry.md',
+        rev: '2-test',
+        replacements: [],
+        afterSnapshot: 'succeeded',
+      },
       saved: 'first line\nsecond line',
       writes: 2,
       snapshots: [
@@ -162,6 +172,7 @@ describe('NoteWriter', () => {
         path: 'Notes/Entry.md',
         rev: '2-test',
         replacements: [1, 2],
+        afterSnapshot: 'succeeded',
       },
       saved: 'green [blue] [blue]',
     })
@@ -191,6 +202,100 @@ describe('NoteWriter', () => {
       error: 'revision conflict',
       saved: 'original',
       writes: 0,
+    })
+  })
+
+  it('serializes simultaneous writes that use the same revision', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('original'),
+      rev: '1-test',
+    })
+    const { writer } = createWriter(backend)
+    const results = await Promise.all([
+      writer.write({
+        kind: 'update_content',
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        content: 'first update',
+      }),
+      writer.write({
+        kind: 'update_content',
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        content: 'second update',
+      }),
+    ])
+
+    const output = () => ({
+      results: results.map((result) =>
+        result.match(
+          (value) => ({ kind: 'ok' as const, value }),
+          (error) => ({ kind: 'error' as const, message: error.message }),
+        ),
+      ),
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      writes: backend.writes,
+    })
+
+    expect(output()).toEqual({
+      results: [
+        {
+          kind: 'ok',
+          value: {
+            path: 'Notes/Entry.md',
+            rev: '2-test',
+            replacements: [],
+            afterSnapshot: 'succeeded',
+          },
+        },
+        { kind: 'error', message: 'revision conflict' },
+      ],
+      saved: 'first update',
+      writes: 1,
+    })
+  })
+
+  it('recreates a logically deleted note using its current revision', async () => {
+    let content: Buffer | undefined
+    let revision: string | undefined = 'deleted-revision'
+    let expectedRevision: string | undefined
+    let writes = 0
+    const backend: VaultWriteBackend = {
+      read: async () => ok({ content, rev: revision }),
+      put: async (_path, nextContent, expected) => {
+        expectedRevision = expected
+        if (revision !== expected) return err(new Error('revision conflict'))
+        content = nextContent
+        revision = 'restored-revision'
+        writes += 1
+        return ok(true)
+      },
+    }
+    const { writer } = createWriter(backend)
+    const result = await writer.write({
+      kind: 'create',
+      path: 'Notes/Entry.md',
+      content: 'restored',
+    })
+
+    const output = () => ({
+      result: result._unsafeUnwrap(),
+      expectedRevision,
+      saved: content?.toString('utf8'),
+      writes,
+    })
+
+    expect(output()).toEqual({
+      result: {
+        path: 'Notes/Entry.md',
+        rev: 'restored-revision',
+        replacements: [],
+        afterSnapshot: 'succeeded',
+      },
+      expectedRevision: 'deleted-revision',
+      saved: 'restored',
+      writes: 1,
     })
   })
 
@@ -403,6 +508,137 @@ describe('NoteWriter', () => {
     })
   })
 
+  it('rejects empty edit lists and empty search text without writing', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('a b'),
+      rev: '1-test',
+    })
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const emptyEdits = await writer.write({
+      kind: 'update_edits',
+      path: 'Notes/Entry.md',
+      rev: '1-test',
+      edits: [],
+    })
+    const emptyOldText = await writer.write({
+      kind: 'update_edits',
+      path: 'Notes/Entry.md',
+      rev: '1-test',
+      edits: [{ old_text: '', new_text: 'x', replace_all: true }],
+    })
+
+    const output = () => ({
+      errors: [emptyEdits, emptyOldText].map((result) =>
+        result.isErr() ? result.error.message : undefined,
+      ),
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errors: ['edits must not be empty', 'old_text must not be empty'],
+      saved: 'a b',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('rejects regular expressions that can match empty text', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('blue'),
+      rev: '1-test',
+    })
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const patterns = ['$', 'x*', 'a*']
+    const results = await Promise.all(
+      patterns.map((oldText) =>
+        writer.write({
+          kind: 'update_edits',
+          path: 'Notes/Entry.md',
+          rev: '1-test',
+          edits: [{ old_text: oldText, new_text: 'inserted', regex: true }],
+        }),
+      ),
+    )
+
+    const output = () => ({
+      errors: results.map((result) =>
+        result.isErr() ? result.error.message : undefined,
+      ),
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errors: [
+        'regular expression matched empty text',
+        'regular expression matched empty text',
+        'regular expression matched empty text',
+      ],
+      saved: 'blue',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('rejects invalid RE2 replacement references without writing', async () => {
+    const replacementStrings = ['$0', '$2', '$<n>']
+    const outcomes = await Promise.all(
+      replacementStrings.map(async (newText) => {
+        const backend = new MemoryBackend()
+        backend.files.set('Notes/Entry.md', {
+          content: Buffer.from('blue'),
+          rev: '1-test',
+        })
+        const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+        const { writer } = createWriter(backend, defaultExclude, fetcher)
+        const result = await writer.write({
+          kind: 'update_edits',
+          path: 'Notes/Entry.md',
+          rev: '1-test',
+          edits: [{ old_text: '(blue)', new_text: newText, regex: true }],
+        })
+        return {
+          replacement: newText,
+          error: result.isErr() ? result.error.message : undefined,
+          saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+          writes: backend.writes,
+          snapshotCalls: fetcher.mock.calls.length,
+        }
+      }),
+    )
+
+    expect(outcomes).toEqual([
+      {
+        replacement: '$0',
+        error: 'invalid replacement string',
+        saved: 'blue',
+        writes: 0,
+        snapshotCalls: 0,
+      },
+      {
+        replacement: '$2',
+        error: 'invalid replacement string',
+        saved: 'blue',
+        writes: 0,
+        snapshotCalls: 0,
+      },
+      {
+        replacement: '$<n>',
+        error: 'invalid replacement string',
+        saved: 'blue',
+        writes: 0,
+        snapshotCalls: 0,
+      },
+    ])
+  })
+
   it('aborts before writing when the before snapshot fails', async () => {
     const backend = new MemoryBackend()
     const { writer } = createWriter(
@@ -426,7 +662,7 @@ describe('NoteWriter', () => {
     })
 
     expect(output()).toEqual({
-      error: 'snapshot request failed (500)',
+      error: 'before snapshot failed',
       writes: 0,
       exists: false,
     })
@@ -455,11 +691,14 @@ describe('NoteWriter', () => {
     })
 
     const output = () => ({
-      error: result.isErr() ? result.error.name : undefined,
+      error: result.isErr() ? result.error.message : undefined,
       writes: backend.writes,
     })
 
-    expect(output()).toEqual({ error: 'TimeoutError', writes: 0 })
+    expect(output()).toEqual({
+      error: 'before snapshot failed',
+      writes: 0,
+    })
   })
 
   it('reports the write when the after snapshot fails', async () => {
@@ -487,7 +726,12 @@ describe('NoteWriter', () => {
     })
 
     expect(output()).toEqual({
-      result: { path: 'Notes/Entry.md', rev: '1-test', replacements: [] },
+      result: {
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        replacements: [],
+        afterSnapshot: 'failed',
+      },
       writes: 1,
       events: [
         { event: 'mcp_after_snapshot_failed', fields: { kind: 'snapshot' } },
@@ -517,7 +761,11 @@ describe('NoteWriter', () => {
     })
 
     expect(output()).toEqual({
-      result: { path: 'Notes/Entry.md', replacements: [] },
+      result: {
+        path: 'Notes/Entry.md',
+        replacements: [],
+        afterSnapshot: 'succeeded',
+      },
       events: [
         { event: 'mcp_write_revision_read_failed', fields: { kind: 'error' } },
       ],

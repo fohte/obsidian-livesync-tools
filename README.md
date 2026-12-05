@@ -1,6 +1,6 @@
 # obsidian-livesync-tools
 
-Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data, `backup` for backing up vaults to Git and applying Git changes to CouchDB, and `mcp` for read-only access to vault notes through MCP.
+Tools for working with vaults synchronized through Self-hosted LiveSync. This monorepo contains `livesync` for reading and filtering vault data, `backup` for backing up vaults to Git and applying Git changes to CouchDB, and `mcp` for reading vault notes and optionally writing notes through MCP.
 
 This project is not affiliated with or endorsed by Obsidian or the Self-hosted LiveSync project.
 
@@ -171,7 +171,7 @@ Read tools are always available and retain their read-only annotations. `fetch` 
 | `list_notes` | List notes in path order, with offset and limit pagination.                           |
 | `list_tags`  | List tags and the number of notes using each tag.                                     |
 
-Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. A failed edit leaves the note unchanged. Deletion and renaming are not available.
+Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. Empty edit lists, empty search text, and regular expressions that match empty text are rejected. A failed edit leaves the note unchanged. Deletion and renaming are not available.
 
 ### Operation and recovery
 
@@ -179,7 +179,7 @@ At startup, the server reads Markdown notes into memory and then applies CouchDB
 
 ### Write safety and recovery
 
-Every write waits for a successful before snapshot before changing CouchDB. A before snapshot failure or 120-second timeout aborts the write. The after snapshot is best-effort; its failure is logged while the completed write is still reported. Revision mismatches are refused. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
+Every write waits for a successful before snapshot before changing CouchDB. A before snapshot failure or 120-second timeout aborts the write. The after snapshot is best-effort; its failure is logged and returned in the successful tool result as `afterSnapshot: "failed"`. Revision mismatches are refused. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
 
 ## Development
 

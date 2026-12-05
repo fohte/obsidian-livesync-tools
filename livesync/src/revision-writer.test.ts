@@ -10,6 +10,7 @@ import {
 interface FakeEntry {
   readonly ctime?: number
   readonly data: string[]
+  readonly deleted?: boolean
   readonly type: string
   readonly _rev: string
 }
@@ -579,6 +580,51 @@ describe('LivesyncRevisionWriter', () => {
     expect(await snapshotMissingDocument(store)).toEqual({
       state: { content: undefined, rev: undefined },
       revision: undefined,
+    })
+  })
+
+  it('keeps a deleted document revision available for recreating its file', async () => {
+    state.entry = {
+      data: [],
+      deleted: true,
+      type: 'plain',
+      _rev: 'deleted-revision',
+    }
+    state.rawEntry = { _rev: 'deleted-revision' }
+    state.databaseRevision = 'deleted-revision'
+    const store = new LivesyncRevisionWriter(couchdbConfig())
+    state.resolveReady?.()
+
+    const read = await store.read('notes/deleted.md')
+    const write = await store.put(
+      'notes/deleted.md',
+      Buffer.from('restored'),
+      read._unsafeUnwrap().rev,
+      123,
+    )
+
+    const output = () => ({
+      read: read._unsafeUnwrap(),
+      write: write.isOk(),
+      databasePut: state.databasePut,
+      stored: state.put,
+    })
+
+    expect(output()).toEqual({
+      read: { content: undefined, rev: 'deleted-revision' },
+      write: true,
+      databasePut: {
+        id: 'obfuscated:notes/deleted.md',
+        revision: 'deleted-revision',
+        force: false,
+      },
+      stored: {
+        path: 'notes/deleted.md',
+        type: 'plain',
+        blobType: 'text/plain',
+        bytes: [...Buffer.from('restored')],
+        ctime: 123,
+      },
     })
   })
 

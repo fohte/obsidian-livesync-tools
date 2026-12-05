@@ -9,7 +9,7 @@ import {
   Result,
   ResultAsync,
 } from 'neverthrow'
-import { RE2 } from 're2-wasm'
+import { RE2, type RE2ExecArray } from 're2-wasm'
 
 import { classifyErrorKind, type SafeLogger } from '#logger'
 import type { VaultIndex } from '#vault-index'
@@ -36,6 +36,7 @@ export interface NoteWriteResult {
   readonly path: string
   readonly rev?: string
   readonly replacements: readonly number[]
+  readonly afterSnapshot: 'succeeded' | 'failed'
 }
 
 export interface NoteEdit {
@@ -76,9 +77,6 @@ export interface NoteWriterOptions {
   readonly snapshotTimeoutMs?: number
 }
 
-const asError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error('note write failed')
-
 const isValidPath = (path: string): boolean =>
   /\.md$/iu.test(path) &&
   !path.includes('\0') &&
@@ -111,6 +109,86 @@ const countExactMatches = (content: string, oldText: string): number => {
   return count
 }
 
+const expandReplacement = (
+  replacement: string,
+  match: RE2ExecArray,
+): NeverthrowResult<string, Error> => {
+  let expanded = ''
+  for (let index = 0; index < replacement.length; index += 1) {
+    const current = replacement[index] ?? ''
+    if (current !== '$') {
+      expanded += current
+      continue
+    }
+
+    const next = replacement[index + 1]
+    if (next === '$') {
+      expanded += '$'
+      index += 1
+      continue
+    }
+    if (next === '<') return err(new Error('invalid replacement string'))
+    if (next === undefined || !/[0-9]/u.test(next)) {
+      expanded += '$'
+      continue
+    }
+
+    let end = index + 1
+    while (
+      end + 1 < replacement.length &&
+      /[0-9]/u.test(replacement[end + 1] ?? '')
+    ) {
+      end += 1
+    }
+    const group = Number(replacement.slice(index + 1, end + 1))
+    if (group === 0 || group >= match.length) {
+      return err(new Error('invalid replacement string'))
+    }
+    expanded += match[group] ?? ''
+    index = end
+  }
+  return ok(expanded)
+}
+
+const applyRegexEdit = (
+  content: string,
+  edit: NoteEdit,
+  regex: RE2,
+): NeverthrowResult<
+  { readonly content: string; readonly count: number },
+  Error
+> => {
+  let count = 0
+  let offset = 0
+  let result = ''
+  let match = regex.exec(content)
+  while (match !== null) {
+    const matchedText = match[0] ?? ''
+    if (matchedText.length === 0) {
+      return err(new Error('regular expression matched empty text'))
+    }
+    const start = match.index
+    const end = start + matchedText.length
+    const expanded = expandReplacement(edit.new_text, match)
+    if (expanded.isErr()) return err(expanded.error)
+    result += content.slice(offset, start) + expanded.value
+    offset = end
+    count += 1
+    match = regex.exec(content)
+  }
+
+  if (count === 0 || (edit.replace_all !== true && count !== 1)) {
+    return err(
+      new Error(
+        edit.replace_all === true
+          ? 'edit did not match any text'
+          : 'edit must match exactly once',
+      ),
+    )
+  }
+  return ok({ content: result + content.slice(offset), count })
+}
+
 const applyEdits = (
   input: string,
   edits: readonly NoteEdit[],
@@ -118,36 +196,26 @@ const applyEdits = (
   { readonly content: string; readonly replacements: readonly number[] },
   Error
 > => {
+  if (edits.length === 0) return err(new Error('edits must not be empty'))
   let content = input
   const replacements: number[] = []
   for (const edit of edits) {
+    if (edit.old_text.length === 0) {
+      return err(new Error('old_text must not be empty'))
+    }
     if (edit.regex === true) {
       const regexResult = Result.fromThrowable(
         () => new RE2(edit.old_text, 'gu'),
-        asError,
+        () => new Error('invalid regular expression'),
       )()
       if (regexResult.isErr())
         return err(new Error('invalid regular expression'))
       const regex = regexResult.value
       regex.lastIndex = 0
-      let count = 0
-      let match = regex.exec(content)
-      while (match !== null) {
-        count += 1
-        if ((match[0] ?? '').length === 0) regex.lastIndex += 1
-        match = regex.exec(content)
-      }
-      if (count === 0 || (edit.replace_all !== true && count !== 1)) {
-        return err(
-          new Error(
-            edit.replace_all === true
-              ? 'edit did not match any text'
-              : 'edit must match exactly once',
-          ),
-        )
-      }
-      content = regex.replace(content, edit.new_text)
-      replacements.push(count)
+      const edited = applyRegexEdit(content, edit, regex)
+      if (edited.isErr()) return err(edited.error)
+      content = edited.value.content
+      replacements.push(edited.value.count)
       continue
     }
 
@@ -217,7 +285,7 @@ export class NoteWriter {
       if (current.content !== undefined)
         return err(new Error('note already exists'))
       nextText = request.content
-      expectedRevision = undefined
+      expectedRevision = current.rev
     } else {
       if (currentText.value === undefined || current.rev === undefined) {
         return err(new Error('note does not exist'))
@@ -273,19 +341,26 @@ export class NoteWriter {
     }
 
     const afterSnapshot = await this.requestSnapshot('after', path)
+    const afterSnapshotStatus = afterSnapshot.isOk() ? 'succeeded' : 'failed'
     if (afterSnapshot.isErr()) {
       this.options.logger.error('mcp_after_snapshot_failed', {
         kind: 'snapshot',
       })
     }
 
-    return ok({ path, ...(rev === undefined ? {} : { rev }), replacements })
+    return ok({
+      path,
+      ...(rev === undefined ? {} : { rev }),
+      replacements,
+      afterSnapshot: afterSnapshotStatus,
+    })
   }
 
   private requestSnapshot(
     stage: 'before' | 'after',
     path: string,
   ): ResultAsync<void, Error> {
+    const snapshotError = new Error(`${stage} snapshot failed`)
     return ResultAsync.fromPromise(
       Promise.resolve().then(() =>
         this.fetcher(this.options.snapshotUrl, {
@@ -297,21 +372,21 @@ export class NoteWriter {
           ),
         }),
       ),
-      asError,
+      () => snapshotError,
     ).andThen((response) => {
       if (!response.ok) {
-        return err(
-          new Error(`snapshot request failed (${response.status.toString()})`),
-        )
+        return err(snapshotError)
       }
-      return ResultAsync.fromPromise(response.json(), asError).andThen(
-        (body: unknown) =>
-          typeof body === 'object' &&
-          body !== null &&
-          'ok' in body &&
-          body.ok === true
-            ? ok(undefined)
-            : err(new Error('snapshot request did not succeed')),
+      return ResultAsync.fromPromise(
+        response.json(),
+        () => snapshotError,
+      ).andThen((body: unknown) =>
+        typeof body === 'object' &&
+        body !== null &&
+        'ok' in body &&
+        body.ok === true
+          ? ok(undefined)
+          : err(snapshotError),
       )
     })
   }

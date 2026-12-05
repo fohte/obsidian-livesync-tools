@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { ResultAsync } from 'neverthrow'
 import { z } from 'zod'
 
 import { VaultIndex } from '#vault-index'
@@ -13,7 +14,56 @@ const writeOutputSchema = {
   path: z.string(),
   rev: z.string().optional(),
   replacements: z.array(z.number().int().nonnegative()),
+  afterSnapshot: z.enum(['succeeded', 'failed']),
 }
+
+const publicWriteErrors = new Map([
+  ['path must be a relative .md path', 'Invalid note path.'],
+  ['path is excluded', 'Note path is excluded.'],
+  ['note does not exist', 'Note does not exist.'],
+  ['note already exists', 'Note already exists.'],
+  [
+    'revision conflict',
+    'Revision conflict. Fetch the latest note revision and retry.',
+  ],
+  [
+    'note matches a secret pattern',
+    'The note matches a configured secret pattern.',
+  ],
+  [
+    'note contains a NUL character',
+    'The note contains an unsupported NUL character.',
+  ],
+  ['note is not UTF-8 text', 'The note is not valid UTF-8 text.'],
+  ['edits must not be empty', 'At least one edit is required.'],
+  ['old_text must not be empty', 'Edit old_text must not be empty.'],
+  [
+    'regular expression matched empty text',
+    'Regular expressions must not match empty text.',
+  ],
+  [
+    'invalid regular expression',
+    'The edit contains an invalid regular expression.',
+  ],
+  [
+    'invalid replacement string',
+    'The replacement string contains an invalid capture reference.',
+  ],
+  ['edit did not match any text', 'The edit did not match any text.'],
+  [
+    'edit must match exactly once',
+    'The edit must match exactly once unless replace_all is true.',
+  ],
+  [
+    'before snapshot failed',
+    'Before-write snapshot failed; no changes were made.',
+  ],
+  ['LiveSync rejected the write', 'LiveSync rejected the write.'],
+])
+
+const publicWriteErrorMessage = (error: Error): string =>
+  publicWriteErrors.get(error.message) ??
+  'Note write failed due to an internal error.'
 
 export const createMcpServer = (
   index: VaultIndex,
@@ -121,16 +171,22 @@ export const createMcpServer = (
 
   if (writer !== undefined) {
     const writeTool = async (request: NoteWriteRequest) => {
-      const result = await writer.write(request)
+      const result = await ResultAsync.fromPromise(
+        Promise.resolve().then(() => writer.write(request)),
+        () => new Error('write request failed'),
+      ).andThen((writeResult) => writeResult)
       return result.match(
         (value) =>
           jsonResult({
             path: value.path,
             ...(value.rev === undefined ? {} : { rev: value.rev }),
             replacements: value.replacements,
+            afterSnapshot: value.afterSnapshot,
           }),
         (error) => ({
-          content: [{ type: 'text' as const, text: error.message }],
+          content: [
+            { type: 'text' as const, text: publicWriteErrorMessage(error) },
+          ],
           isError: true as const,
         }),
       )
@@ -172,12 +228,13 @@ export const createMcpServer = (
           edits: z
             .array(
               z.object({
-                old_text: z.string(),
+                old_text: z.string().min(1),
                 new_text: z.string(),
                 regex: z.boolean().optional(),
                 replace_all: z.boolean().optional(),
               }),
             )
+            .min(1)
             .optional(),
         },
         outputSchema: writeOutputSchema,
