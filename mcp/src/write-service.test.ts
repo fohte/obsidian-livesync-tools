@@ -114,6 +114,72 @@ describe('NoteWriter', () => {
     })
   })
 
+  it('refuses append and update for indexed notes without a revision', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer, index } = createWriter(backend, defaultExclude, fetcher)
+    const path = 'Notes/Unversioned.md'
+    index.upsert(path, 'enumerated note content')
+    const read = vi.spyOn(backend, 'read')
+
+    const append = await writer.write({
+      kind: 'append',
+      path,
+      rev: '1-test',
+      text: 'append attempt',
+    })
+    const update = await writer.write({
+      kind: 'update_content',
+      path,
+      rev: '1-test',
+      content: 'replacement attempt',
+    })
+    const output = () => ({
+      errors: [
+        append.isErr() ? append.error.message : undefined,
+        update.isErr() ? update.error.message : undefined,
+      ],
+      reads: read.mock.calls.length,
+      writes: backend.writes,
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errors: ['revision conflict', 'revision conflict'],
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+    })
+  })
+
+  it('refuses to create a path present in the index without a revision', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer, index } = createWriter(backend, defaultExclude, fetcher)
+    const path = 'Notes/Unversioned.md'
+    index.upsert(path, 'enumerated note content')
+    const read = vi.spyOn(backend, 'read')
+
+    const create = await writer.write({
+      kind: 'create',
+      path,
+      content: 'duplicate note content',
+    })
+    const output = () => ({
+      error: create.isErr() ? create.error.message : undefined,
+      reads: read.mock.calls.length,
+      writes: backend.writes,
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'note already exists',
+      reads: 0,
+      writes: 0,
+      snapshots: 0,
+    })
+  })
+
   it('serializes simultaneous writes that use the same revision', async () => {
     const backend = new MemoryBackend()
     backend.files.set('Notes/Entry.md', {

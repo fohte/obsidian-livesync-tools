@@ -100,7 +100,7 @@ export const createMcpServer = (
         id: z.string(),
         title: z.string(),
         text: z.string(),
-        rev: z.string(),
+        rev: z.string().optional(),
         url: z.string(),
         metadata: z.object({ path: z.string(), tags: z.array(z.string()) }),
       },
@@ -118,7 +118,7 @@ export const createMcpServer = (
         id: note.id,
         title: note.title,
         text: note.text,
-        rev: note.rev,
+        ...(note.rev === undefined ? {} : { rev: note.rev }),
         url: note.url,
         metadata: { path: note.path, tags: note.tags },
       })

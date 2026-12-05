@@ -9,7 +9,7 @@ export interface IndexedNote {
   readonly title: string
   readonly url: string
   readonly text: string
-  readonly rev: string
+  readonly rev?: string
   readonly snippetSource: string
   readonly tags: readonly string[]
 }
@@ -56,7 +56,7 @@ export class VaultIndex {
     this.filter = new ExcludeFilter(exclude)
   }
 
-  upsert(path: string, content: string, rev: string): void {
+  upsert(path: string, content: string, rev?: string): void {
     if (!isMarkdownPath(path) || this.filter.isPathExcluded(path)) {
       this.notes.delete(path)
       return
@@ -69,7 +69,7 @@ export class VaultIndex {
       title: parsed.title,
       url: createNoteUrl(path),
       text: safeContent,
-      rev,
+      ...(rev === undefined ? {} : { rev }),
       snippetSource: parsed.body,
       tags: parsed.tags,
     })

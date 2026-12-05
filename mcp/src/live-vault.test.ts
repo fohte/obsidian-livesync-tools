@@ -172,6 +172,7 @@ describe('LiveVaultIndex', () => {
     const output = (): unknown => ({
       started: start.isOk(),
       notes: index.listNotes(),
+      unresolved: index.fetch(unresolvedFile.path),
       errors: logger.error.mock.calls,
     })
 
@@ -184,7 +185,22 @@ describe('LiveVaultIndex', () => {
           url: 'obsidian://open?file=Journal%2FAvailable.md',
           tags: [],
         },
+        {
+          id: 'Journal/Unresolved.md',
+          title: 'Unresolved',
+          url: 'obsidian://open?file=Journal%2FUnresolved.md',
+          tags: [],
+        },
       ],
+      unresolved: {
+        id: 'Journal/Unresolved.md',
+        path: 'Journal/Unresolved.md',
+        title: 'Unresolved',
+        url: 'obsidian://open?file=Journal%2FUnresolved.md',
+        text: 'This note has no resolvable id.',
+        snippetSource: 'This note has no resolvable id.',
+        tags: [],
+      },
       errors: [['mcp_index_initial_id_failed', { kind: 'not_found' }]],
     })
   })
@@ -223,6 +239,7 @@ describe('LiveVaultIndex', () => {
     const output = (): unknown => ({
       started: start.isOk(),
       notes: index.listNotes(),
+      unavailable: index.fetch(unavailableFile.path),
       errors: logger.error.mock.calls,
     })
 
@@ -235,7 +252,22 @@ describe('LiveVaultIndex', () => {
           url: 'obsidian://open?file=Journal%2FAvailable.md',
           tags: [],
         },
+        {
+          id: 'Journal/Unavailable.md',
+          title: 'Unavailable',
+          url: 'obsidian://open?file=Journal%2FUnavailable.md',
+          tags: [],
+        },
       ],
+      unavailable: {
+        id: 'Journal/Unavailable.md',
+        path: 'Journal/Unavailable.md',
+        title: 'Unavailable',
+        url: 'obsidian://open?file=Journal%2FUnavailable.md',
+        text: 'This note cannot be re-fetched.',
+        snippetSource: 'This note cannot be re-fetched.',
+        tags: [],
+      },
       errors: [
         [
           'mcp_index_initial_refresh_failed',

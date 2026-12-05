@@ -148,13 +148,21 @@ export class LiveVaultIndex {
           this.logger.error('mcp_index_initial_id_failed', {
             kind: classifyErrorKind(error),
           })
+          if (isMarkdownPath(path)) {
+            this.index.upsert(path, file.data.join(''))
+          }
           return undefined
         },
       )
       if (id === undefined) continue
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) {
-        initialRefreshes.push(this.refreshDuringStartup(id))
+        initialRefreshes.push(
+          this.refreshDuringStartup(id, {
+            path,
+            content: file.data.join(''),
+          }),
+        )
         if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
           await Promise.all(initialRefreshes)
           initialRefreshes.length = 0
@@ -232,16 +240,14 @@ export class LiveVaultIndex {
       this.pathsById.set(id, path)
       return
     }
-    if (entry._rev === undefined) {
-      this.index.delete(path)
-      this.pathsById.set(id, path)
-      return
-    }
     this.pathsById.set(id, path)
     this.index.upsert(path, entry.data.join(''), entry._rev)
   }
 
-  private async refreshDuringStartup(id: string): Promise<void> {
+  private async refreshDuringStartup(
+    id: string,
+    fallback?: { readonly path: string; readonly content: string },
+  ): Promise<void> {
     await ResultAsync.fromPromise(this.refresh(id), toError).match(
       () => undefined,
       (error) => {
@@ -249,6 +255,9 @@ export class LiveVaultIndex {
           id,
           kind: classifyErrorKind(error),
         })
+        if (fallback !== undefined) {
+          this.index.upsert(fallback.path, fallback.content)
+        }
       },
     )
   }

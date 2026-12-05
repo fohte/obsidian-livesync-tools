@@ -148,6 +148,18 @@ export class NoteWriter {
     if (this.filter.isPathExcluded(path))
       return err(noteWriteError('excluded_path', 'path is excluded'))
 
+    const indexedNote = this.options.index.fetch(path)
+    if (request.kind === 'create' && indexedNote !== undefined) {
+      return err(noteWriteError('note_exists', 'note already exists'))
+    }
+    if (
+      request.kind !== 'create' &&
+      indexedNote !== undefined &&
+      indexedNote.rev === undefined
+    ) {
+      return err(noteWriteError('revision_conflict', 'revision conflict'))
+    }
+
     const readResult = await this.options.backend.read(path)
     if (readResult.isErr())
       return err(this.backendFailure('read', readResult.error))

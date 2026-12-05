@@ -11,6 +11,10 @@ describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
     index.upsert('Inbox/Idea.md', 'A note about a small garden.', '1-test')
+    index.upsert(
+      'Inbox/Unversioned.md',
+      'An enumerated note without a revision.',
+    )
     const server = createMcpServer(index)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
     const [clientTransport, serverTransport] =
@@ -27,6 +31,10 @@ describe('MCP tools', () => {
       name: 'fetch',
       arguments: { id: 'Inbox/Idea.md' },
     })
+    const fallbackFetch = await client.callTool({
+      name: 'fetch',
+      arguments: { id: 'Inbox/Unversioned.md' },
+    })
     const notes = await client.callTool({
       name: 'list_notes',
       arguments: { offset: 0, limit: 100 },
@@ -40,6 +48,7 @@ describe('MCP tools', () => {
       })),
       search,
       fetch,
+      fallbackFetch,
       notes,
       tags,
     })
@@ -101,6 +110,27 @@ describe('MCP tools', () => {
           metadata: { path: 'Inbox/Idea.md', tags: [] },
         },
       },
+      fallbackFetch: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              id: 'Inbox/Unversioned.md',
+              title: 'Unversioned',
+              text: 'An enumerated note without a revision.',
+              url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+              metadata: { path: 'Inbox/Unversioned.md', tags: [] },
+            }),
+          },
+        ],
+        structuredContent: {
+          id: 'Inbox/Unversioned.md',
+          title: 'Unversioned',
+          text: 'An enumerated note without a revision.',
+          url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+          metadata: { path: 'Inbox/Unversioned.md', tags: [] },
+        },
+      },
       notes: {
         content: [
           {
@@ -113,6 +143,12 @@ describe('MCP tools', () => {
                   url: 'obsidian://open?file=Inbox%2FIdea.md',
                   tags: [],
                 },
+                {
+                  id: 'Inbox/Unversioned.md',
+                  title: 'Unversioned',
+                  url: 'obsidian://open?file=Inbox%2FUnversioned.md',
+                  tags: [],
+                },
               ],
             }),
           },
@@ -123,6 +159,12 @@ describe('MCP tools', () => {
               id: 'Inbox/Idea.md',
               title: 'Idea',
               url: 'obsidian://open?file=Inbox%2FIdea.md',
+              tags: [],
+            },
+            {
+              id: 'Inbox/Unversioned.md',
+              title: 'Unversioned',
+              url: 'obsidian://open?file=Inbox%2FUnversioned.md',
               tags: [],
             },
           ],
