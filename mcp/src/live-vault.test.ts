@@ -66,6 +66,7 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly files = new Map<string, VaultFile>()
   readonly initialFiles: (false | VaultFile)[]
   readonly pathIds = new Map<string, string>()
+  readonly path2idErrors = new Map<string, Error>()
   readonly getByIdErrors = new Map<string, Error>()
   enumerationDelayMs = 0
   delayedRead: Promise<false | VaultFile> | undefined
@@ -103,6 +104,8 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
 
   path2id(path: string): Promise<string> {
+    const error = this.path2idErrors.get(path)
+    if (error !== undefined) return Promise.reject(error)
     return Promise.resolve(this.pathIds.get(path) ?? path)
   }
 
@@ -138,6 +141,54 @@ const couchdb = {
 } satisfies CouchDbConfig
 
 describe('LiveVaultIndex', () => {
+  it('continues startup when a path cannot be converted to an id', async () => {
+    const unresolvedFile: VaultFile = {
+      path: 'Journal/Unresolved.md',
+      type: 'plain',
+      data: ['This note has no resolvable id.'],
+    }
+    const availableFile: VaultFile = {
+      path: 'Journal/Available.md',
+      type: 'plain',
+      data: ['This note remains indexed.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      unresolvedFile,
+      availableFile,
+    ])
+    client.path2idErrors.set(
+      unresolvedFile.path,
+      Object.assign(new Error('missing path mapping'), { name: 'not_found' }),
+    )
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      notes: index.listNotes(),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      notes: [
+        {
+          id: 'Journal/Available.md',
+          title: 'Available',
+          url: 'obsidian://open?file=Journal%2FAvailable.md',
+          tags: [],
+        },
+      ],
+      errors: [['mcp_index_initial_id_failed', { kind: 'not_found' }]],
+    })
+  })
+
   it('continues startup when an enumerated note cannot be re-fetched', async () => {
     const unavailableFile: VaultFile = {
       path: 'Journal/Unavailable.md',
@@ -185,7 +236,12 @@ describe('LiveVaultIndex', () => {
           tags: [],
         },
       ],
-      errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
+      errors: [
+        [
+          'mcp_index_initial_refresh_failed',
+          { id: failedId, kind: 'not_found' },
+        ],
+      ],
     })
   })
 

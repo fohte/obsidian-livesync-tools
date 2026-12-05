@@ -246,6 +246,7 @@ export class LiveVaultIndex {
       () => undefined,
       (error) => {
         this.logger.error('mcp_index_initial_refresh_failed', {
+          id,
           kind: classifyErrorKind(error),
         })
       },

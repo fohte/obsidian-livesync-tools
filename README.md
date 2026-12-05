@@ -177,6 +177,8 @@ Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_
 
 At startup, the server reads Markdown notes into memory and then applies CouchDB changes to its index. Memory use grows with the indexed vault content. If the process stops or the index is stale, check the CouchDB connection and server logs, then restart the container to rebuild the index from CouchDB. Change-feed errors are logged and the server retries the feed automatically. The index is not a backup: recover vault data from CouchDB or your configured backup, then restart the MCP server to reload it.
 
+An individual note that fails path resolution or refresh during startup is logged and skipped. The server starts with the notes it could index.
+
 ### Write safety and recovery
 
 Every write waits for a successful before snapshot before changing CouchDB. A before snapshot failure or 120-second timeout aborts the write. The after snapshot is best-effort; its failure is logged and returned in the successful tool result as `afterSnapshot: "failed"`. Revision mismatches are refused. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
