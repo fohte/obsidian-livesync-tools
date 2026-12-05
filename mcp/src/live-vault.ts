@@ -13,6 +13,9 @@ import { VaultIndex } from '#vault-index'
 export interface VaultChange {
   readonly id: string
   readonly seq: string | number
+  readonly doc?: {
+    readonly path?: string
+  }
 }
 
 export interface ChangesFeed {
@@ -74,7 +77,7 @@ const toError = (cause: unknown): Error =>
 export class LiveVaultIndex {
   private readonly dfm: LiveVaultClient
   private readonly pathsById = new Map<string, string>()
-  private readonly pendingIds = new Set<string>()
+  private readonly pendingIds = new Map<string, string | undefined>()
   private readonly refreshQueues = new Map<string, Promise<void>>()
   private feed: ChangesFeed | undefined
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
@@ -160,7 +163,7 @@ export class LiveVaultIndex {
         initialRefreshes.push(
           this.refreshDuringStartup(id, {
             path,
-            content: file.data.join(''),
+            data: file.data,
           }),
         )
         if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
@@ -174,7 +177,12 @@ export class LiveVaultIndex {
     this.loading = false
     const pending = [...this.pendingIds]
     this.pendingIds.clear()
-    for (const id of pending) await this.refreshDuringStartup(id)
+    for (const [id, path] of pending) {
+      if (path !== undefined && !this.pathsById.has(id)) {
+        this.pathsById.set(id, path)
+      }
+      await this.refreshDuringStartup(id)
+    }
   }
 
   private watchChanges(since: string | number = this.lastSequence): void {
@@ -190,8 +198,14 @@ export class LiveVaultIndex {
     feed.on('change', (change) => {
       this.lastSequence = change.seq
       if (this.loading) {
-        this.pendingIds.add(change.id)
+        this.pendingIds.set(
+          change.id,
+          change.doc?.path ?? this.pendingIds.get(change.id),
+        )
         return
+      }
+      if (!this.pathsById.has(change.id) && change.doc?.path !== undefined) {
+        this.pathsById.set(change.id, change.doc.path)
       }
       const result = ResultAsync.fromPromise(
         this.queueRefresh(change.id),
@@ -246,17 +260,16 @@ export class LiveVaultIndex {
 
   private async refreshDuringStartup(
     id: string,
-    fallback?: { readonly path: string; readonly content: string },
+    fallback?: { readonly path: string; readonly data: readonly string[] },
   ): Promise<void> {
     await ResultAsync.fromPromise(this.refresh(id), toError).match(
       () => undefined,
       (error) => {
         this.logger.error('mcp_index_initial_refresh_failed', {
-          id,
           kind: classifyErrorKind(error),
         })
         if (fallback !== undefined) {
-          this.index.upsert(fallback.path, fallback.content)
+          this.index.upsert(fallback.path, fallback.data.join(''))
         }
       },
     )

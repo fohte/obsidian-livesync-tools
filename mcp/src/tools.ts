@@ -94,7 +94,8 @@ export const createMcpServer = (
   server.registerTool(
     'fetch',
     {
-      description: 'Fetch a complete note by the ID returned from search.',
+      description:
+        'Fetch a complete note and its revision, when available, by the ID returned from search.',
       inputSchema: { id: z.string().min(1) },
       outputSchema: {
         id: z.string(),

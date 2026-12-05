@@ -69,6 +69,7 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly path2idErrors = new Map<string, Error>()
   readonly getByIdErrors = new Map<string, Error>()
   enumerationDelayMs = 0
+  enumerationPause: (() => Promise<void>) | undefined
   delayedRead: Promise<false | VaultFile> | undefined
   readCount = 0
   closed = false
@@ -116,6 +117,11 @@ class FakeLivesyncClient implements LiveVaultClient {
         await new Promise((resolve) =>
           setTimeout(resolve, this.enumerationDelayMs),
         )
+      }
+      if (this.enumerationPause !== undefined) {
+        const pause = this.enumerationPause
+        this.enumerationPause = undefined
+        await pause()
       }
     }
   }
@@ -205,6 +211,49 @@ describe('LiveVaultIndex', () => {
     })
   })
 
+  it('removes an enumerated fallback when a queued change has no document', async () => {
+    const unresolvedFile: VaultFile = {
+      path: 'Journal/Unresolved.md',
+      type: 'plain',
+      data: ['This note has no resolvable id.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [unresolvedFile])
+    client.path2idErrors.set(
+      unresolvedFile.path,
+      Object.assign(new Error('missing path mapping'), { name: 'not_found' }),
+    )
+    client.enumerationPause = () => {
+      database.feed?.emitChange({
+        id: 'unresolved-document-id',
+        seq: 42,
+        doc: { path: unresolvedFile.path },
+      })
+      return Promise.resolve()
+    }
+    const logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+    }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      notes: index.listNotes(),
+      unresolved: index.fetch(unresolvedFile.path),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      notes: [],
+      unresolved: undefined,
+      errors: [['mcp_index_initial_id_failed', { kind: 'not_found' }]],
+    })
+  })
+
   it('continues startup when an enumerated note cannot be re-fetched', async () => {
     const unavailableFile: VaultFile = {
       path: 'Journal/Unavailable.md',
@@ -268,12 +317,7 @@ describe('LiveVaultIndex', () => {
         snippetSource: 'This note cannot be re-fetched.',
         tags: [],
       },
-      errors: [
-        [
-          'mcp_index_initial_refresh_failed',
-          { id: failedId, kind: 'not_found' },
-        ],
-      ],
+      errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
     })
   })
 
