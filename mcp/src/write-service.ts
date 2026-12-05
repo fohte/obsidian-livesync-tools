@@ -39,6 +39,44 @@ export interface NoteWriteResult {
   readonly afterSnapshot: 'succeeded' | 'failed'
 }
 
+export type NoteWriteErrorCode =
+  | 'invalid_path'
+  | 'excluded_path'
+  | 'note_missing'
+  | 'note_exists'
+  | 'revision_conflict'
+  | 'secret_pattern'
+  | 'nul_character'
+  | 'invalid_utf8'
+  | 'empty_edits'
+  | 'empty_search'
+  | 'empty_regex_match'
+  | 'invalid_regex'
+  | 'invalid_replacement'
+  | 'no_match'
+  | 'match_count'
+  | 'before_snapshot_failed'
+  | 'after_snapshot_failed'
+  | 'write_rejected'
+  | 'backend_failed'
+
+export class NoteWriterError extends Error {
+  constructor(
+    readonly code: NoteWriteErrorCode,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+const noteWriteError = (code: NoteWriteErrorCode, message: string): Error =>
+  new NoteWriterError(code, message)
+
+const isLivesyncRevisionConflict = (error: Error): boolean =>
+  error.name === 'LivesyncRevisionConflictError' &&
+  'operation' in error &&
+  error.operation === 'write'
+
 export interface NoteEdit {
   readonly old_text: string
   readonly new_text: string
@@ -88,11 +126,15 @@ const isValidPath = (path: string): boolean =>
     )
 
 const textFromState = (state: VaultRead): NeverthrowResult<string, Error> => {
-  if (state.content === undefined) return err(new Error('note does not exist'))
-  if (state.content.includes(0)) {
-    return err(new Error('note contains a NUL character'))
+  if (state.content === undefined) {
+    return err(noteWriteError('note_missing', 'note does not exist'))
   }
-  if (!isUtf8(state.content)) return err(new Error('note is not UTF-8 text'))
+  if (state.content.includes(0)) {
+    return err(noteWriteError('nul_character', 'note contains a NUL character'))
+  }
+  if (!isUtf8(state.content)) {
+    return err(noteWriteError('invalid_utf8', 'note is not UTF-8 text'))
+  }
   return ok(state.content.toString('utf8'))
 }
 
@@ -127,7 +169,11 @@ const expandReplacement = (
       index += 1
       continue
     }
-    if (next === '<') return err(new Error('invalid replacement string'))
+    if (next === '<') {
+      return err(
+        noteWriteError('invalid_replacement', 'invalid replacement string'),
+      )
+    }
     if (next === undefined || !/[0-9]/u.test(next)) {
       expanded += '$'
       continue
@@ -142,7 +188,9 @@ const expandReplacement = (
     }
     const group = Number(replacement.slice(index + 1, end + 1))
     if (group === 0 || group >= match.length) {
-      return err(new Error('invalid replacement string'))
+      return err(
+        noteWriteError('invalid_replacement', 'invalid replacement string'),
+      )
     }
     expanded += match[group] ?? ''
     index = end
@@ -165,7 +213,15 @@ const applyRegexEdit = (
   while (match !== null) {
     const matchedText = match[0] ?? ''
     if (matchedText.length === 0) {
-      return err(new Error('regular expression matched empty text'))
+      return err(
+        noteWriteError(
+          'empty_regex_match',
+          'regular expression matched empty text',
+        ),
+      )
+    }
+    if (edit.replace_all !== true && count > 0) {
+      return err(noteWriteError('match_count', 'edit must match exactly once'))
     }
     const start = match.index
     const end = start + matchedText.length
@@ -179,7 +235,8 @@ const applyRegexEdit = (
 
   if (count === 0 || (edit.replace_all !== true && count !== 1)) {
     return err(
-      new Error(
+      noteWriteError(
+        edit.replace_all === true ? 'no_match' : 'match_count',
         edit.replace_all === true
           ? 'edit did not match any text'
           : 'edit must match exactly once',
@@ -196,20 +253,24 @@ const applyEdits = (
   { readonly content: string; readonly replacements: readonly number[] },
   Error
 > => {
-  if (edits.length === 0) return err(new Error('edits must not be empty'))
+  if (edits.length === 0) {
+    return err(noteWriteError('empty_edits', 'edits must not be empty'))
+  }
   let content = input
   const replacements: number[] = []
   for (const edit of edits) {
     if (edit.old_text.length === 0) {
-      return err(new Error('old_text must not be empty'))
+      return err(noteWriteError('empty_search', 'old_text must not be empty'))
     }
     if (edit.regex === true) {
       const regexResult = Result.fromThrowable(
         () => new RE2(edit.old_text, 'gu'),
-        () => new Error('invalid regular expression'),
+        () => noteWriteError('invalid_regex', 'invalid regular expression'),
       )()
       if (regexResult.isErr())
-        return err(new Error('invalid regular expression'))
+        return err(
+          noteWriteError('invalid_regex', 'invalid regular expression'),
+        )
       const regex = regexResult.value
       regex.lastIndex = 0
       const edited = applyRegexEdit(content, edit, regex)
@@ -222,7 +283,8 @@ const applyEdits = (
     const count = countExactMatches(content, edit.old_text)
     if (count === 0 || (edit.replace_all !== true && count !== 1)) {
       return err(
-        new Error(
+        noteWriteError(
+          edit.replace_all === true ? 'no_match' : 'match_count',
           edit.replace_all === true
             ? 'edit did not match any text'
             : 'edit must match exactly once',
@@ -254,7 +316,18 @@ export class NoteWriter {
   write(
     request: NoteWriteRequest,
   ): Promise<NeverthrowResult<NoteWriteResult, Error>> {
-    const result = this.writeQueue.then(() => this.performWrite(request))
+    const result = this.writeQueue.then(() =>
+      ResultAsync.fromPromise(
+        Promise.resolve().then(() => this.performWrite(request)),
+        (cause: unknown) => {
+          this.options.logger.error('mcp_write_backend_failed', {
+            operation: 'write',
+            kind: classifyErrorKind(cause),
+          })
+          return noteWriteError('backend_failed', 'note write failed')
+        },
+      ).andThen((writeResult) => writeResult),
+    )
     this.writeQueue = result.then(
       () => undefined,
       () => undefined,
@@ -267,12 +340,15 @@ export class NoteWriter {
   ): Promise<NeverthrowResult<NoteWriteResult, Error>> {
     const { path } = request
     if (!isValidPath(path))
-      return err(new Error('path must be a relative .md path'))
+      return err(
+        noteWriteError('invalid_path', 'path must be a relative .md path'),
+      )
     if (this.filter.isPathExcluded(path))
-      return err(new Error('path is excluded'))
+      return err(noteWriteError('excluded_path', 'path is excluded'))
 
     const readResult = await this.options.backend.read(path)
-    if (readResult.isErr()) return err(readResult.error)
+    if (readResult.isErr())
+      return err(this.backendFailure('read', readResult.error))
     const current = readResult.value
     const currentText =
       current.content === undefined ? ok(undefined) : textFromState(current)
@@ -283,17 +359,19 @@ export class NoteWriter {
     let replacements: readonly number[] = []
     if (request.kind === 'create') {
       if (current.content !== undefined)
-        return err(new Error('note already exists'))
+        return err(noteWriteError('note_exists', 'note already exists'))
       nextText = request.content
       expectedRevision = current.rev
     } else {
       if (currentText.value === undefined || current.rev === undefined) {
-        return err(new Error('note does not exist'))
+        return err(noteWriteError('note_missing', 'note does not exist'))
       }
       if (current.rev !== request.rev)
-        return err(new Error('revision conflict'))
+        return err(noteWriteError('revision_conflict', 'revision conflict'))
       if (hasSecret(this.filter, currentText.value)) {
-        return err(new Error('note matches a secret pattern'))
+        return err(
+          noteWriteError('secret_pattern', 'note matches a secret pattern'),
+        )
       }
       expectedRevision = current.rev
       if (request.kind === 'append') {
@@ -310,14 +388,23 @@ export class NoteWriter {
     }
 
     if (hasSecret(this.filter, nextText)) {
-      return err(new Error('note matches a secret pattern'))
+      return err(
+        noteWriteError('secret_pattern', 'note matches a secret pattern'),
+      )
     }
     if (nextText.includes('\0')) {
-      return err(new Error('note contains a NUL character'))
+      return err(
+        noteWriteError('nul_character', 'note contains a NUL character'),
+      )
     }
 
     const beforeSnapshot = await this.requestSnapshot('before', path)
-    if (beforeSnapshot.isErr()) return err(beforeSnapshot.error)
+    if (beforeSnapshot.isErr()) {
+      this.options.logger.error('mcp_before_snapshot_failed', {
+        kind: 'snapshot',
+      })
+      return err(beforeSnapshot.error)
+    }
 
     const writeResult = await this.options.backend.put(
       path,
@@ -325,8 +412,14 @@ export class NoteWriter {
       expectedRevision,
       current.ctime,
     )
-    if (writeResult.isErr()) return err(writeResult.error)
-    if (!writeResult.value) return err(new Error('LiveSync rejected the write'))
+    if (writeResult.isErr()) {
+      return err(this.backendFailure('write', writeResult.error))
+    }
+    if (!writeResult.value) {
+      return err(
+        noteWriteError('write_rejected', 'LiveSync rejected the write'),
+      )
+    }
 
     const savedState = await this.options.backend.read(path)
     const rev = savedState.isOk() ? savedState.value.rev : undefined
@@ -360,7 +453,10 @@ export class NoteWriter {
     stage: 'before' | 'after',
     path: string,
   ): ResultAsync<void, Error> {
-    const snapshotError = new Error(`${stage} snapshot failed`)
+    const snapshotError = noteWriteError(
+      stage === 'before' ? 'before_snapshot_failed' : 'after_snapshot_failed',
+      `${stage} snapshot failed`,
+    )
     return ResultAsync.fromPromise(
       Promise.resolve().then(() =>
         this.fetcher(this.options.snapshotUrl, {
@@ -389,5 +485,18 @@ export class NoteWriter {
           : err(snapshotError),
       )
     })
+  }
+
+  private backendFailure(
+    operation: 'read' | 'write',
+    error: Error,
+  ): NoteWriterError {
+    this.options.logger.error('mcp_write_backend_failed', {
+      operation,
+      kind: classifyErrorKind(error),
+    })
+    return isLivesyncRevisionConflict(error)
+      ? new NoteWriterError('revision_conflict', 'revision conflict')
+      : new NoteWriterError('backend_failed', 'note write failed')
   }
 }

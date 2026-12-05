@@ -508,7 +508,7 @@ describe('NoteWriter', () => {
     })
   })
 
-  it('rejects empty edit lists and empty search text without writing', async () => {
+  it('rejects an empty edit list without writing', async () => {
     const backend = new MemoryBackend()
     backend.files.set('Notes/Entry.md', {
       content: Buffer.from('a b'),
@@ -516,13 +516,37 @@ describe('NoteWriter', () => {
     })
     const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
     const { writer } = createWriter(backend, defaultExclude, fetcher)
-    const emptyEdits = await writer.write({
+    const result = await writer.write({
       kind: 'update_edits',
       path: 'Notes/Entry.md',
       rev: '1-test',
       edits: [],
     })
-    const emptyOldText = await writer.write({
+
+    const output = () => ({
+      error: result.isErr() ? result.error.message : undefined,
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'edits must not be empty',
+      saved: 'a b',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('rejects empty search text without writing', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('a b'),
+      rev: '1-test',
+    })
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const result = await writer.write({
       kind: 'update_edits',
       path: 'Notes/Entry.md',
       rev: '1-test',
@@ -530,16 +554,14 @@ describe('NoteWriter', () => {
     })
 
     const output = () => ({
-      errors: [emptyEdits, emptyOldText].map((result) =>
-        result.isErr() ? result.error.message : undefined,
-      ),
+      error: result.isErr() ? result.error.message : undefined,
       saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
       writes: backend.writes,
       snapshotCalls: fetcher.mock.calls.length,
     })
 
     expect(output()).toEqual({
-      errors: ['edits must not be empty', 'old_text must not be empty'],
+      error: 'old_text must not be empty',
       saved: 'a b',
       writes: 0,
       snapshotCalls: 0,

@@ -3,7 +3,12 @@ import { ResultAsync } from 'neverthrow'
 import { z } from 'zod'
 
 import { VaultIndex } from '#vault-index'
-import { NoteWriter, type NoteWriteRequest } from '#write-service'
+import {
+  type NoteWriteErrorCode,
+  NoteWriter,
+  type NoteWriteRequest,
+  NoteWriterError,
+} from '#write-service'
 
 const jsonResult = <T extends object>(value: T) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -17,53 +22,42 @@ const writeOutputSchema = {
   afterSnapshot: z.enum(['succeeded', 'failed']),
 }
 
-const publicWriteErrors = new Map([
-  ['path must be a relative .md path', 'Invalid note path.'],
-  ['path is excluded', 'Note path is excluded.'],
-  ['note does not exist', 'Note does not exist.'],
-  ['note already exists', 'Note already exists.'],
+const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
+  ['invalid_path', 'Invalid note path.'],
+  ['excluded_path', 'Note path is excluded.'],
+  ['note_missing', 'Note does not exist.'],
+  ['note_exists', 'Note already exists.'],
   [
-    'revision conflict',
+    'revision_conflict',
     'Revision conflict. Fetch the latest note revision and retry.',
   ],
+  ['secret_pattern', 'The note matches a configured secret pattern.'],
+  ['nul_character', 'The note contains an unsupported NUL character.'],
+  ['invalid_utf8', 'The note is not valid UTF-8 text.'],
+  ['empty_edits', 'At least one edit is required.'],
+  ['empty_search', 'Edit old_text must not be empty.'],
+  ['empty_regex_match', 'Regular expressions must not match empty text.'],
+  ['invalid_regex', 'The edit contains an invalid regular expression.'],
   [
-    'note matches a secret pattern',
-    'The note matches a configured secret pattern.',
-  ],
-  [
-    'note contains a NUL character',
-    'The note contains an unsupported NUL character.',
-  ],
-  ['note is not UTF-8 text', 'The note is not valid UTF-8 text.'],
-  ['edits must not be empty', 'At least one edit is required.'],
-  ['old_text must not be empty', 'Edit old_text must not be empty.'],
-  [
-    'regular expression matched empty text',
-    'Regular expressions must not match empty text.',
-  ],
-  [
-    'invalid regular expression',
-    'The edit contains an invalid regular expression.',
-  ],
-  [
-    'invalid replacement string',
+    'invalid_replacement',
     'The replacement string contains an invalid capture reference.',
   ],
-  ['edit did not match any text', 'The edit did not match any text.'],
+  ['no_match', 'The edit did not match any text.'],
   [
-    'edit must match exactly once',
+    'match_count',
     'The edit must match exactly once unless replace_all is true.',
   ],
   [
-    'before snapshot failed',
+    'before_snapshot_failed',
     'Before-write snapshot failed; no changes were made.',
   ],
-  ['LiveSync rejected the write', 'LiveSync rejected the write.'],
+  ['write_rejected', 'LiveSync rejected the write.'],
 ])
 
 const publicWriteErrorMessage = (error: Error): string =>
-  publicWriteErrors.get(error.message) ??
-  'Note write failed due to an internal error.'
+  (error instanceof NoteWriterError
+    ? publicWriteErrors.get(error.code)
+    : undefined) ?? 'Note write failed due to an internal error.'
 
 export const createMcpServer = (
   index: VaultIndex,

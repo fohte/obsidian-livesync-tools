@@ -239,6 +239,7 @@ describe('MCP tools', () => {
   it('returns fixed messages for backend and snapshot errors', async () => {
     let reads = 0
     const put = vi.fn(async () => ok(true))
+    const events: { readonly event: string; readonly fields: unknown }[] = []
     const backend: VaultWriteBackend = {
       read: async () => {
         reads += 1
@@ -253,7 +254,9 @@ describe('MCP tools', () => {
       exclude: { paths: [], secretPatterns: [] },
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
-      logger: { error: () => undefined },
+      logger: {
+        error: (event, fields) => events.push({ event, fields }),
+      },
       fetcher: async () =>
         new Response('SyntaxError: private endpoint response', { status: 200 }),
     })
@@ -279,6 +282,7 @@ describe('MCP tools', () => {
       backendFailure,
       snapshotFailure,
       putCalls: put.mock.calls.length,
+      events,
     })
 
     expect(output()).toEqual({
@@ -298,6 +302,114 @@ describe('MCP tools', () => {
         isError: true,
       },
       putCalls: 0,
+      events: [
+        {
+          event: 'mcp_write_backend_failed',
+          fields: { operation: 'read', kind: 'error' },
+        },
+        {
+          event: 'mcp_before_snapshot_failed',
+          fields: { kind: 'snapshot' },
+        },
+      ],
+    })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('returns a revision-conflict message for a LiveSync write race', async () => {
+    const backend: VaultWriteBackend = {
+      read: async () => ok({ content: Buffer.from('original'), rev: '1-test' }),
+      put: async () =>
+        err(
+          Object.assign(new Error('private database diagnostic'), {
+            name: 'LivesyncRevisionConflictError',
+            operation: 'write',
+          }),
+        ),
+    }
+    const writer = new NoteWriter({
+      backend,
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index: new VaultIndex({ paths: [], secretPatterns: [] }),
+      logger: { error: () => undefined },
+      fetcher: async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    })
+    const server = createMcpServer(
+      new VaultIndex({ paths: [], secretPatterns: [] }),
+      writer,
+    )
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const result = await client.callTool({
+      name: 'update_note',
+      arguments: {
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        content: 'replacement',
+      },
+    })
+    const output = () => result
+
+    expect(output()).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: 'Revision conflict. Fetch the latest note revision and retry.',
+        },
+      ],
+      isError: true,
+    })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('sanitizes a rejected write promise', async () => {
+    const writer = new NoteWriter({
+      backend: {
+        read: async () => ok({ content: undefined, rev: undefined }),
+        put: async () => ok(true),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index: new VaultIndex({ paths: [], secretPatterns: [] }),
+      logger: { error: () => undefined },
+    })
+    vi.spyOn(writer, 'write').mockRejectedValue(
+      new Error('private couchdb.internal diagnostic'),
+    )
+    const server = createMcpServer(
+      new VaultIndex({ paths: [], secretPatterns: [] }),
+      writer,
+    )
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const result = await client.callTool({
+      name: 'create_note',
+      arguments: { path: 'Notes/Entry.md', content: 'new note' },
+    })
+    const output = () => result
+
+    expect(output()).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: 'Note write failed due to an internal error.',
+        },
+      ],
+      isError: true,
     })
 
     await client.close()
