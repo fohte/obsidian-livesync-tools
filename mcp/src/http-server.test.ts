@@ -8,7 +8,7 @@ import { VaultIndex } from '#vault-index'
 describe('createHttpApp', () => {
   it('serves stateless MCP requests on the loopback interface', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
-    index.upsert('Journal/Entry.md', 'A quiet walk beside the river.')
+    index.upsert('Journal/Entry.md', 'A quiet walk beside the river.', '1-test')
     const app = createHttpApp(index, '127.0.0.1')
     const listener = app.listen(0, '127.0.0.1')
     const client = new Client({ name: 'http-test-client', version: '1.0.0' })

@@ -143,7 +143,7 @@ The default listener is `127.0.0.1:8080`. The example binds the host port to loo
 | Variable                                                                         | Required | Description                                                                                                                            |
 | -------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `COUCHDB_URL`                                                                    | Yes      | CouchDB URL.                                                                                                                           |
-| `COUCHDB_USERNAME`                                                               | Yes      | CouchDB username. Prefer a dedicated account with read-only database access.                                                           |
+| `COUCHDB_USERNAME`                                                               | Yes      | CouchDB username. Use a read-only account unless MCP writes are enabled; write access is required for write tools.                     |
 | `COUCHDB_PASSWORD`                                                               | Yes      | CouchDB password.                                                                                                                      |
 | `COUCHDB_DATABASE`                                                               | Yes      | LiveSync database name.                                                                                                                |
 | `LIVESYNC_PASSPHRASE`                                                            | Yes      | LiveSync E2E passphrase.                                                                                                               |
@@ -155,27 +155,31 @@ The default listener is `127.0.0.1:8080`. The example binds the host port to loo
 | `EXCLUDE_SECRET_PATTERNS`                                                        | No       | Regular expressions whose matches in note text are replaced with `***REDACTED***`. Separate multiple patterns with commas or newlines. |
 | `HOST`                                                                           | No       | Listener address; defaults to `127.0.0.1`.                                                                                             |
 | `PORT`                                                                           | No       | Listener port; defaults to `8080`.                                                                                                     |
+| `MCP_WRITE_ENABLED`                                                              | No       | Set to `true` to register `create_note`, `append_note`, and `update_note`; defaults to disabled.                                       |
+| `MCP_SNAPSHOT_URL`                                                               | No       | `POST /snapshots` URL used for the required before snapshot and best-effort after snapshot. Write tools stay disabled without it.      |
 | `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                             | No       | Optional Sentry reporting settings. Set `SENTRY_ENVIRONMENT` when using `SENTRY_DSN`.                                                  |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | No       | Optional OpenTelemetry exporter settings.                                                                                              |
 
 The built-in path exclusions described in Backup apply to this index as well. Secret patterns are applied before indexing, so they mask both fetched note contents and search excerpts.
 
-All tools are read-only:
+Read tools are always available and retain their read-only annotations. `fetch` includes the LiveSync revision from the same read as its note text.
 
-| Tool         | Description                                                 |
-| ------------ | ----------------------------------------------------------- |
-| `search`     | Find matching notes and return excerpts with citation URLs. |
-| `fetch`      | Retrieve a complete note using the ID returned by `search`. |
-| `list_notes` | List notes in path order, with offset and limit pagination. |
-| `list_tags`  | List tags and the number of notes using each tag.           |
+| Tool         | Description                                                                           |
+| ------------ | ------------------------------------------------------------------------------------- |
+| `search`     | Find matching notes and return excerpts with citation URLs.                           |
+| `fetch`      | Retrieve a complete note and its LiveSync revision using the ID returned by `search`. |
+| `list_notes` | List notes in path order, with offset and limit pagination.                           |
+| `list_tags`  | List tags and the number of notes using each tag.                                     |
+
+Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is a valid HTTP or HTTPS URL. They accept `.md` paths outside excluded paths and refuse notes whose current or resulting text matches a configured secret pattern. `create_note` creates a missing note. `append_note` appends text at a supplied revision and inserts a newline when needed. `update_note` requires a revision and accepts either full replacement content or ordered exact-match and RE2 edits. A failed edit leaves the note unchanged. Deletion and renaming are not available.
 
 ### Operation and recovery
 
 At startup, the server reads Markdown notes into memory and then applies CouchDB changes to its index. Memory use grows with the indexed vault content. If the process stops or the index is stale, check the CouchDB connection and server logs, then restart the container to rebuild the index from CouchDB. Change-feed errors are logged and the server retries the feed automatically. The index is not a backup: recover vault data from CouchDB or your configured backup, then restart the MCP server to reload it.
 
-### Future write support
+### Write safety and recovery
 
-Write support is not implemented. Any future write support must meet the requirements in the [MCP write safety policy](docs/mcp-write-safety.md).
+Every write waits for a successful before snapshot before changing CouchDB. A before snapshot failure or 120-second timeout aborts the write. The after snapshot is best-effort; its failure is logged while the completed write is still reported. Revision mismatches are refused. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
 
 ## Development
 

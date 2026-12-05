@@ -1,14 +1,16 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { ok } from 'neverthrow'
 import { describe, expect, it } from 'vitest'
 
 import { createMcpServer } from '#tools'
 import { VaultIndex } from '#vault-index'
+import { NoteWriter } from '#write-service'
 
 describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
-    index.upsert('Inbox/Idea.md', 'A note about a small garden.')
+    index.upsert('Inbox/Idea.md', 'A note about a small garden.', '1-test')
     const server = createMcpServer(index)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
     const [clientTransport, serverTransport] =
@@ -84,6 +86,7 @@ describe('MCP tools', () => {
               id: 'Inbox/Idea.md',
               title: 'Idea',
               text: 'A note about a small garden.',
+              rev: '1-test',
               url: 'obsidian://open?file=Inbox%2FIdea.md',
               metadata: { path: 'Inbox/Idea.md', tags: [] },
             }),
@@ -93,6 +96,7 @@ describe('MCP tools', () => {
           id: 'Inbox/Idea.md',
           title: 'Idea',
           text: 'A note about a small garden.',
+          rev: '1-test',
           url: 'obsidian://open?file=Inbox%2FIdea.md',
           metadata: { path: 'Inbox/Idea.md', tags: [] },
         },
@@ -129,6 +133,45 @@ describe('MCP tools', () => {
         structuredContent: { tags: [] },
       },
     })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('registers write tools without read-only annotations when a writer is configured', async () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const writer = new NoteWriter({
+      backend: {
+        read: async () => ok({ content: undefined, rev: undefined }),
+        put: async () => ok(true),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: () => undefined },
+    })
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    const tools = await client.listTools()
+
+    expect(
+      tools.tools.map((tool) => ({
+        name: tool.name,
+        readOnlyHint: tool.annotations?.readOnlyHint,
+      })),
+    ).toEqual([
+      { name: 'search', readOnlyHint: true },
+      { name: 'fetch', readOnlyHint: true },
+      { name: 'list_notes', readOnlyHint: true },
+      { name: 'list_tags', readOnlyHint: true },
+      { name: 'create_note', readOnlyHint: undefined },
+      { name: 'append_note', readOnlyHint: undefined },
+      { name: 'update_note', readOnlyHint: undefined },
+    ])
 
     await client.close()
     await server.close()
