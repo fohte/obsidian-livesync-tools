@@ -96,13 +96,18 @@ const runBackupDaemon = async (): Promise<void> => {
   const snapshotServer = config.snapshotHttp
     ? new SnapshotHttpServer(daemon, config.snapshotHttp, logger)
     : undefined
-  const shutdownSteps = [{ name: 'backup daemon', run: () => daemon.stop() }]
-  if (snapshotServer) {
-    shutdownSteps.unshift({
-      name: 'snapshot HTTP server',
-      run: () => snapshotServer.stop(),
-    })
-  }
+  const shutdownSteps = snapshotServer
+    ? [
+        {
+          name: 'backup daemon and snapshot HTTP server',
+          run: async () => {
+            const daemonStop = daemon.stop()
+            await snapshotServer.stop()
+            await daemonStop
+          },
+        },
+      ]
+    : [{ name: 'backup daemon', run: () => daemon.stop() }]
   const observabilityHandle = observability
   if (observabilityHandle) {
     shutdownSteps.push({

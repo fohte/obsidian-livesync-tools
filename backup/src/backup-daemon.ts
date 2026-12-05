@@ -139,16 +139,19 @@ export interface BackupDaemonDependencies {
   readonly maxWaitMs: number
 }
 
+interface SnapshotWaiter {
+  readonly request: SnapshotRequest
+  readonly resolve: (result: Result<void, unknown>) => void
+}
+
 export class BackupDaemon {
   private readonly clock: Clock
   private firstChangeAt: number | undefined
   private debounceTimer: ReturnType<typeof setTimeout> | undefined
   private dailyTimer: ReturnType<typeof setTimeout> | undefined
   private currentRun: Promise<void> | undefined
-  private pendingSnapshotRequests: {
-    readonly request: SnapshotRequest
-    readonly resolve: (result: Result<void, unknown>) => void
-  }[] = []
+  private pendingSnapshotRequests: SnapshotWaiter[] = []
+  private activeSnapshotRequests: SnapshotWaiter[] = []
   private queuedRun = false
   private stopped = false
 
@@ -173,12 +176,15 @@ export class BackupDaemon {
     if (this.dailyTimer !== undefined) {
       this.clock.clearTimeout(this.dailyTimer)
     }
-    await this.dependencies.monitor.stop()
-    await this.currentRun
-    for (const pending of this.pendingSnapshotRequests.splice(0)) {
+    for (const pending of [
+      ...this.pendingSnapshotRequests.splice(0),
+      ...this.activeSnapshotRequests.splice(0),
+    ]) {
       // eslint-disable-next-line neverthrow/must-use-result -- the waiting endpoint consumes this Result when its Promise resolves
       pending.resolve(err(new Error('backup daemon stopped before snapshot')))
     }
+    await this.dependencies.monitor.stop()
+    await this.currentRun
   }
 
   requestSnapshot(request: SnapshotRequest): Promise<Result<void, unknown>> {
@@ -242,6 +248,7 @@ export class BackupDaemon {
     }
     this.firstChangeAt = undefined
     const snapshotRequests = this.pendingSnapshotRequests.splice(0)
+    this.activeSnapshotRequests = snapshotRequests
     const execution = this.performBackup(
       snapshotRequests.map(({ request }) => request),
     )
@@ -249,6 +256,7 @@ export class BackupDaemon {
         for (const pending of snapshotRequests) pending.resolve(result)
       })
       .finally(() => {
+        this.activeSnapshotRequests = []
         this.currentRun = undefined
         if (this.queuedRun && !this.stopped) {
           this.queuedRun = false

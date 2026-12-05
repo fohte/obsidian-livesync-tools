@@ -11,15 +11,16 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
-import { err, ok } from 'neverthrow'
+import { err, ok, type Result } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type BackupDependencies, runBackup } from '#backup'
+import { type BackupDependencies, type BackupResult, runBackup } from '#backup'
 import {
   BackupDaemon,
   type BackupDaemonDependencies,
   type ChangesMonitor,
   CouchDbChangesMonitor,
+  SnapshotQueueFullError,
 } from '#backup-daemon'
 import {
   type ChangesFeedClient,
@@ -93,7 +94,9 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
   }
 }
 
-const createGatedDaemon = () => {
+const createGatedDaemon = (
+  followUpResult: Result<BackupResult, unknown> = ok(backupResult),
+) => {
   const runCalls: { at: number; requests: readonly SnapshotRequest[] }[] = []
   const initialRun = deferred()
   const followUpRun = deferred()
@@ -109,7 +112,7 @@ const createGatedDaemon = () => {
       followUpStarted.resolve()
       await followUpRun.promise
     }
-    return ok(backupResult)
+    return runCalls.length === 2 ? followUpResult : ok(backupResult)
   })
   return {
     daemon,
@@ -305,7 +308,7 @@ describe('BackupDaemon', () => {
     const actual = {
       duringInitialRun,
       beforeSnapshotRunFinished,
-      result: result.isOk() ? 'ok' : 'error',
+      result,
       runCalls: gated.runCalls,
     }
     const expected = {
@@ -314,7 +317,7 @@ describe('BackupDaemon', () => {
         runCalls: [[], [{ stage: 'before', path: 'notes/first.md' }]],
         snapshotResolved: false,
       },
-      result: 'ok',
+      result: ok(undefined),
       runCalls: [
         { at: Date.parse('2026-01-01T00:00:00.000Z'), requests: [] },
         {
@@ -347,7 +350,7 @@ describe('BackupDaemon', () => {
 
     const actual = {
       runCalls: gated.runCalls.map(({ requests }) => requests),
-      results: results.map((result) => (result.isOk() ? 'ok' : 'error')),
+      results,
     }
     const expected = {
       runCalls: [
@@ -357,7 +360,102 @@ describe('BackupDaemon', () => {
           { stage: 'after', path: 'b.md' },
         ],
       ],
-      results: ['ok', 'ok'],
+      results: [ok(undefined), ok(undefined)],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns a shared follow-up failure to every snapshot waiter', async () => {
+    const gated = createGatedDaemon(err(new Error('backup failed')))
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const first = gated.daemon.requestSnapshot({
+      stage: 'before',
+      path: 'a.md',
+    })
+    const second = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'b.md',
+    })
+    gated.releaseInitialRun()
+    await startup
+    await gated.followUpStarted
+    gated.releaseFollowUpRun()
+    const results = await Promise.all([first, second])
+    await gated.daemon.stop()
+
+    const actual = {
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+      results,
+    }
+    const expected = {
+      runRequests: [
+        [],
+        [
+          { stage: 'before', path: 'a.md' },
+          { stage: 'after', path: 'b.md' },
+        ],
+      ],
+      results: [
+        err(new Error('backup failed')),
+        err(new Error('backup failed')),
+      ],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('returns the final push failure to the snapshot waiter', async () => {
+    const runRequests: SnapshotRequest[][] = []
+    const daemon = createDaemon(new StubMonitor(), async (requests) => {
+      runRequests.push([...requests])
+      return runRequests.length === 1
+        ? ok(backupResult)
+        : err(new GitOperationError('push'))
+    })
+    await daemon.start()
+    const result = await daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/failed.md',
+    })
+    await daemon.stop()
+
+    const actual = { runRequests, result }
+    const expected = {
+      runRequests: [
+        [],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+        [{ stage: 'before', path: 'notes/failed.md' }],
+      ],
+      result: err(new GitOperationError('push')),
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('fails an active snapshot waiter immediately when the daemon stops', async () => {
+    const gated = createGatedDaemon()
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    gated.releaseInitialRun()
+    await startup
+    const snapshot = gated.daemon.requestSnapshot({
+      stage: 'after',
+      path: 'notes/stopping.md',
+    })
+    await gated.followUpStarted
+
+    const stopping = gated.daemon.stop()
+    const result = await snapshot
+    gated.releaseFollowUpRun()
+    await stopping
+
+    const actual = {
+      result,
+      runRequests: gated.runCalls.map(({ requests }) => requests),
+    }
+    const expected = {
+      result: err(new Error('backup daemon stopped before snapshot')),
+      runRequests: [[], [{ stage: 'after', path: 'notes/stopping.md' }]],
     }
     expectOutput(actual, expected)
   })
@@ -381,11 +479,11 @@ describe('BackupDaemon', () => {
 
     const actual = {
       runCalls,
-      result: result.isOk() ? 'ok' : 'error',
+      result,
     }
     const expected = {
       runCalls: [[], [{ stage: 'after', path: 'notes/example.md' }]],
-      result: 'ok',
+      result: ok(undefined),
     }
     expectOutput(actual, expected)
   })
@@ -412,16 +510,23 @@ describe('BackupDaemon', () => {
     await gated.daemon.stop()
 
     const actual = {
-      runCount: gated.runCalls.length,
-      followUpRequestCount: gated.runCalls[1]?.requests.length,
-      overflow: overflow.isErr() ? 'error' : 'ok',
-      allQueuedRequestsSucceeded: results.every((result) => result.isOk()),
+      runCalls: gated.runCalls,
+      overflow,
+      results,
     }
     const expected = {
-      runCount: 2,
-      followUpRequestCount: 100,
-      overflow: 'error',
-      allQueuedRequestsSucceeded: true,
+      runCalls: [
+        { at: Date.parse('2026-01-01T00:00:00.000Z'), requests: [] },
+        {
+          at: Date.parse('2026-01-01T00:00:00.000Z'),
+          requests: Array.from({ length: 100 }, (_, index) => ({
+            stage: 'after' as const,
+            path: `notes/${index.toString()}.md`,
+          })),
+        },
+      ],
+      overflow: err(new SnapshotQueueFullError()),
+      results: Array.from({ length: 100 }, () => ok(undefined)),
     }
     expectOutput(actual, expected)
   })

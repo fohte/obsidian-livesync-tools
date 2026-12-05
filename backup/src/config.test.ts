@@ -97,6 +97,23 @@ describe('loadConfig', () => {
     ).toEqual({ host: '127.0.0.1', port: 8123 })
   })
 
+  it('keeps the snapshot endpoint disabled when its port is unset', () => {
+    expect(loadConfig(fullEnv())._unsafeUnwrap().snapshotHttp).toEqual(
+      undefined,
+    )
+  })
+
+  it('rejects a snapshot bind address without a port', () => {
+    const error = loadConfig({
+      ...fullEnv(),
+      BACKUP_SNAPSHOT_HOST: '0.0.0.0',
+    })._unsafeUnwrapErr()
+    expect(errorOutput(error)).toEqual({
+      name: 'ConfigError',
+      message: 'BACKUP_SNAPSHOT_HOST requires BACKUP_SNAPSHOT_PORT',
+    })
+  })
+
   it.each(['0', '-1', '65536', '1.5', 'invalid'])(
     'rejects invalid snapshot ports %s',
     (value) => {
