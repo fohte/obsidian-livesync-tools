@@ -1,67 +1,14 @@
-import type { ExcludeConfig } from 'livesync/config'
-import { err, ok, type Result as NeverthrowResult } from 'neverthrow'
+import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { VaultIndex } from '#vault-index'
+import { NoteWriter, type VaultWriteBackend } from '#write-service'
 import {
-  NoteWriter,
-  type VaultRead,
-  type VaultWriteBackend,
-} from '#write-service'
-
-class MemoryBackend implements VaultWriteBackend {
-  readonly files = new Map<string, { content: Buffer; rev: string }>()
-  writes = 0
-
-  async read(path: string): Promise<NeverthrowResult<VaultRead, Error>> {
-    const file = this.files.get(path)
-    return ok<VaultRead>({
-      content: file?.content,
-      rev: file?.rev,
-    })
-  }
-
-  async put(
-    path: string,
-    content: Buffer,
-    expectedRevision: string | undefined,
-  ) {
-    const existing = this.files.get(path)
-    if (existing?.rev !== expectedRevision) {
-      return err(new Error('revision conflict'))
-    }
-    this.writes += 1
-    this.files.set(path, {
-      content,
-      rev: existing === undefined ? '1-test' : '2-test',
-    })
-    return ok(true)
-  }
-}
-
-const defaultExclude: ExcludeConfig = { paths: [], secretPatterns: [] }
-const snapshotResponse = (): Response =>
-  new Response(JSON.stringify({ ok: true }), { status: 200 })
-
-const createWriter = (
-  backend: VaultWriteBackend = new MemoryBackend(),
-  exclude = defaultExclude,
-  fetcher: typeof fetch = async () => snapshotResponse(),
-) => {
-  const events: { readonly event: string; readonly fields: unknown }[] = []
-  const index = new VaultIndex(exclude)
-  const writer = new NoteWriter({
-    backend,
-    exclude,
-    snapshotUrl: 'http://backup.example.invalid/snapshots',
-    index,
-    logger: {
-      error: (event, fields) => events.push({ event, fields }),
-    },
-    fetcher,
-  })
-  return { writer, backend, index, events }
-}
+  createWriter,
+  defaultExclude,
+  MemoryBackend,
+  snapshotResponse,
+} from '#write-service.test-utils'
 
 describe('NoteWriter', () => {
   it('creates and appends a note with revision checks and snapshots', async () => {
@@ -137,44 +84,6 @@ describe('NoteWriter', () => {
           body: { stage: 'after', path: 'Notes/Entry.md' },
         },
       ],
-    })
-  })
-
-  it('applies ordered exact and RE2 edits and reports replacement counts', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('red blue blue'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [
-        { old_text: 'red', new_text: 'green' },
-        {
-          old_text: '(blue)',
-          new_text: '[$1]',
-          regex: true,
-          replace_all: true,
-        },
-      ],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
-      result: {
-        path: 'Notes/Entry.md',
-        rev: '2-test',
-        replacements: [1, 2],
-        afterSnapshot: 'succeeded',
-      },
-      saved: 'green [blue] [blue]',
     })
   })
 
