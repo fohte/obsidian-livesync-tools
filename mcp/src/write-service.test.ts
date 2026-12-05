@@ -1,5 +1,5 @@
 import type { ExcludeConfig } from 'livesync/config'
-import { err, ok } from 'neverthrow'
+import { err, ok, type Result as NeverthrowResult } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { VaultIndex } from '#vault-index'
@@ -13,7 +13,7 @@ class MemoryBackend implements VaultWriteBackend {
   readonly files = new Map<string, { content: Buffer; rev: string }>()
   writes = 0
 
-  async read(path: string) {
+  async read(path: string): Promise<NeverthrowResult<VaultRead, Error>> {
     const file = this.files.get(path)
     return ok<VaultRead>({
       content: file?.content,
@@ -65,7 +65,9 @@ const createWriter = (
 
 describe('NoteWriter', () => {
   it('creates and appends a note with revision checks and snapshots', async () => {
-    const { writer, backend } = createWriter()
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
     const create = await writer.write({
       kind: 'create',
       path: 'Notes/Entry.md',
@@ -83,6 +85,19 @@ describe('NoteWriter', () => {
       append: append._unsafeUnwrap(),
       saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
       writes: backend.writes,
+      snapshots: fetcher.mock.calls.map(([url, init]) => ({
+        url:
+          typeof url === 'string'
+            ? url
+            : url instanceof URL
+              ? url.href
+              : url.url,
+        method: init?.method,
+        body:
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as unknown)
+            : undefined,
+      })),
     })
 
     expect(output()).toEqual({
@@ -90,6 +105,28 @@ describe('NoteWriter', () => {
       append: { path: 'Notes/Entry.md', rev: '2-test', replacements: [] },
       saved: 'first line\nsecond line',
       writes: 2,
+      snapshots: [
+        {
+          url: 'http://backup.example.invalid/snapshots',
+          method: 'POST',
+          body: { stage: 'before', path: 'Notes/Entry.md' },
+        },
+        {
+          url: 'http://backup.example.invalid/snapshots',
+          method: 'POST',
+          body: { stage: 'after', path: 'Notes/Entry.md' },
+        },
+        {
+          url: 'http://backup.example.invalid/snapshots',
+          method: 'POST',
+          body: { stage: 'before', path: 'Notes/Entry.md' },
+        },
+        {
+          url: 'http://backup.example.invalid/snapshots',
+          method: 'POST',
+          body: { stage: 'after', path: 'Notes/Entry.md' },
+        },
+      ],
     })
   })
 
@@ -157,22 +194,14 @@ describe('NoteWriter', () => {
     })
   })
 
-  it('refuses excluded paths and secret-bearing notes before snapshots', async () => {
+  it('refuses writes to excluded paths before snapshots', async () => {
     const backend = new MemoryBackend()
-    backend.files.set('Private/Entry.md', {
-      content: Buffer.from('private note'),
-      rev: '1-test',
-    })
-    backend.files.set('Public/Entry.md', {
-      content: Buffer.from('api-key: hidden'),
-      rev: '1-test',
-    })
     const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
     const { writer } = createWriter(
       backend,
       {
         paths: ['Private/**'],
-        secretPatterns: ['api-key: [A-Za-z]+'],
+        secretPatterns: [],
       },
       fetcher,
     )
@@ -181,7 +210,32 @@ describe('NoteWriter', () => {
       path: 'Private/New.md',
       content: 'note',
     })
-    const secret = await writer.write({
+    const output = () => ({
+      excluded: excluded.isErr() ? excluded.error.message : undefined,
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      excluded: 'path is excluded',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('refuses to update an existing note that matches a secret pattern', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Public/Entry.md', {
+      content: Buffer.from('api-key: hidden'),
+      rev: '1-test',
+    })
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(
+      backend,
+      { paths: [], secretPatterns: ['api-key: [A-Za-z]+'] },
+      fetcher,
+    )
+    const result = await writer.write({
       kind: 'update_content',
       path: 'Public/Entry.md',
       rev: '1-test',
@@ -189,17 +243,69 @@ describe('NoteWriter', () => {
     })
 
     const output = () => ({
-      excluded: excluded.isErr() ? excluded.error.message : undefined,
-      secret: secret.isErr() ? secret.error.message : undefined,
+      error: result.isErr() ? result.error.message : undefined,
       saved: backend.files.get('Public/Entry.md')?.content.toString('utf8'),
       writes: backend.writes,
       snapshotCalls: fetcher.mock.calls.length,
     })
 
     expect(output()).toEqual({
-      excluded: 'path is excluded',
-      secret: 'note matches a secret pattern',
+      error: 'note matches a secret pattern',
       saved: 'api-key: hidden',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('refuses a resulting note that matches a secret pattern', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(
+      backend,
+      { paths: [], secretPatterns: ['api-key: [A-Za-z]+'] },
+      fetcher,
+    )
+    const result = await writer.write({
+      kind: 'create',
+      path: 'Public/Entry.md',
+      content: 'api-key: hidden',
+    })
+
+    const output = () => ({
+      error: result.isErr() ? result.error.message : undefined,
+      exists: backend.files.has('Public/Entry.md'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'note matches a secret pattern',
+      exists: false,
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('refuses NUL characters before snapshotting or writing', async () => {
+    const backend = new MemoryBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const result = await writer.write({
+      kind: 'create',
+      path: 'Notes/Entry.md',
+      content: 'before\0after',
+    })
+
+    const output = () => ({
+      error: result.isErr() ? result.error.message : undefined,
+      exists: backend.files.has('Notes/Entry.md'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'note contains a NUL character',
+      exists: false,
       writes: 0,
       snapshotCalls: 0,
     })
@@ -235,7 +341,7 @@ describe('NoteWriter', () => {
     })
   })
 
-  it('rejects invalid RE2 patterns and replace_all edits with no matches', async () => {
+  it('rejects invalid RE2 patterns without writing', async () => {
     const backend = new MemoryBackend()
     backend.files.set('Notes/Entry.md', {
       content: Buffer.from('blue'),
@@ -249,18 +355,11 @@ describe('NoteWriter', () => {
       rev: '1-test',
       edits: [{ old_text: '(blue', new_text: 'green', regex: true }],
     })
-    const noMatches = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [{ old_text: 'green', new_text: 'red', replace_all: true }],
-    })
 
     const output = () => ({
       invalidRegex: invalidRegex.isErr()
         ? invalidRegex.error.message
         : undefined,
-      noMatches: noMatches.isErr() ? noMatches.error.message : undefined,
       saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
       writes: backend.writes,
       snapshotCalls: fetcher.mock.calls.length,
@@ -268,7 +367,36 @@ describe('NoteWriter', () => {
 
     expect(output()).toEqual({
       invalidRegex: 'invalid regular expression',
-      noMatches: 'edit did not match any text',
+      saved: 'blue',
+      writes: 0,
+      snapshotCalls: 0,
+    })
+  })
+
+  it('requires replace_all edits to match at least once', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('blue'),
+      rev: '1-test',
+    })
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const result = await writer.write({
+      kind: 'update_edits',
+      path: 'Notes/Entry.md',
+      rev: '1-test',
+      edits: [{ old_text: 'green', new_text: 'red', replace_all: true }],
+    })
+
+    const output = () => ({
+      error: result.isErr() ? result.error.message : undefined,
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      writes: backend.writes,
+      snapshotCalls: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      error: 'edit did not match any text',
       saved: 'blue',
       writes: 0,
       snapshotCalls: 0,
@@ -363,6 +491,35 @@ describe('NoteWriter', () => {
       writes: 1,
       events: [
         { event: 'mcp_after_snapshot_failed', fields: { kind: 'snapshot' } },
+      ],
+    })
+  })
+
+  it('reports a successful write and logs a failed post-write revision read', async () => {
+    let reads = 0
+    class FailingPostWriteBackend extends MemoryBackend {
+      override async read(path: string) {
+        reads += 1
+        return reads === 2 ? err(new Error('read failed')) : super.read(path)
+      }
+    }
+    const backend = new FailingPostWriteBackend()
+    const { writer, events } = createWriter(backend)
+    const result = await writer.write({
+      kind: 'create',
+      path: 'Notes/Entry.md',
+      content: 'new note',
+    })
+
+    const output = () => ({
+      result: result._unsafeUnwrap(),
+      events,
+    })
+
+    expect(output()).toEqual({
+      result: { path: 'Notes/Entry.md', replacements: [] },
+      events: [
+        { event: 'mcp_write_revision_read_failed', fields: { kind: 'error' } },
       ],
     })
   })

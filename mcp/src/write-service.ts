@@ -11,7 +11,7 @@ import {
 } from 'neverthrow'
 import { RE2 } from 're2-wasm'
 
-import type { SafeLogger } from '#logger'
+import { classifyErrorKind, type SafeLogger } from '#logger'
 import type { VaultIndex } from '#vault-index'
 
 const SNAPSHOT_TIMEOUT_MS = 120_000
@@ -81,6 +81,7 @@ const asError = (cause: unknown): Error =>
 
 const isValidPath = (path: string): boolean =>
   /\.md$/iu.test(path) &&
+  !path.includes('\0') &&
   !path.includes('\\') &&
   !path
     .split('/')
@@ -90,6 +91,9 @@ const isValidPath = (path: string): boolean =>
 
 const textFromState = (state: VaultRead): NeverthrowResult<string, Error> => {
   if (state.content === undefined) return err(new Error('note does not exist'))
+  if (state.content.includes(0)) {
+    return err(new Error('note contains a NUL character'))
+  }
   if (!isUtf8(state.content)) return err(new Error('note is not UTF-8 text'))
   return ok(state.content.toString('utf8'))
 }
@@ -240,6 +244,9 @@ export class NoteWriter {
     if (hasSecret(this.filter, nextText)) {
       return err(new Error('note matches a secret pattern'))
     }
+    if (nextText.includes('\0')) {
+      return err(new Error('note contains a NUL character'))
+    }
 
     const beforeSnapshot = await this.requestSnapshot('before', path)
     if (beforeSnapshot.isErr()) return err(beforeSnapshot.error)
@@ -257,6 +264,12 @@ export class NoteWriter {
     const rev = savedState.isOk() ? savedState.value.rev : undefined
     if (savedState.isOk() && savedState.value.rev !== undefined) {
       this.options.index.upsert(path, nextText, savedState.value.rev)
+    } else {
+      this.options.logger.error('mcp_write_revision_read_failed', {
+        kind: savedState.isErr()
+          ? classifyErrorKind(savedState.error)
+          : 'revision_missing',
+      })
     }
 
     const afterSnapshot = await this.requestSnapshot('after', path)

@@ -124,9 +124,9 @@ Exit code `0` means all eligible changes were applied or already present. Exit c
 
 ## MCP
 
-The MCP server exposes read-only vault search and browsing over Streamable HTTP at `/mcp`. Its container image is `ghcr.io/fohte/obsidian-livesync-tools/mcp:latest`.
+The MCP server exposes vault search and browsing over Streamable HTTP at `/mcp`; note writing is disabled by default. Its container image is `ghcr.io/fohte/obsidian-livesync-tools/mcp:latest`.
 
-The server decrypts the vault using the same E2E passphrase and LiveSync settings as the vault. Use a CouchDB account that can read the LiveSync database but cannot write to it. The database must already have its LiveSync encryption salt; the server does not create or change it.
+The server decrypts the vault using the same E2E passphrase and LiveSync settings as the vault. Use a read-only CouchDB account when write tools are disabled; write-enabled deployments require an account with database write access. The database must already have its LiveSync encryption salt; the server does not create or change it.
 
 Create an environment file such as `.env.mcp` with the required settings below, then start the container:
 

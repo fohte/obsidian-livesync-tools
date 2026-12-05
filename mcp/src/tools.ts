@@ -9,6 +9,12 @@ const jsonResult = <T extends object>(value: T) => ({
   structuredContent: value,
 })
 
+const writeOutputSchema = {
+  path: z.string(),
+  rev: z.string().optional(),
+  replacements: z.array(z.number().int().nonnegative()),
+}
+
 export const createMcpServer = (
   index: VaultIndex,
   writer?: NoteWriter,
@@ -135,11 +141,7 @@ export const createMcpServer = (
       {
         description: 'Create a new Markdown note.',
         inputSchema: { path: z.string().min(1), content: z.string() },
-        outputSchema: {
-          path: z.string(),
-          rev: z.string().optional(),
-          replacements: z.array(z.number().int().nonnegative()),
-        },
+        outputSchema: writeOutputSchema,
       },
       ({ path, content }) => writeTool({ kind: 'create', path, content }),
     )
@@ -153,11 +155,7 @@ export const createMcpServer = (
           rev: z.string().min(1),
           text: z.string(),
         },
-        outputSchema: {
-          path: z.string(),
-          rev: z.string().optional(),
-          replacements: z.array(z.number().int().nonnegative()),
-        },
+        outputSchema: writeOutputSchema,
       },
       ({ path, rev, text }) => writeTool({ kind: 'append', path, rev, text }),
     )
@@ -182,11 +180,7 @@ export const createMcpServer = (
             )
             .optional(),
         },
-        outputSchema: {
-          path: z.string(),
-          rev: z.string().optional(),
-          replacements: z.array(z.number().int().nonnegative()),
-        },
+        outputSchema: writeOutputSchema,
       },
       async ({ path, rev, content, edits }) => {
         if ((content === undefined) === (edits === undefined)) {

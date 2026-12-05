@@ -2,7 +2,7 @@
 
 MCP write tools let ChatGPT create and edit Markdown notes while preserving a recoverable GitHub backup and refusing concurrent edits. They are disabled unless `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is configured with an HTTP or HTTPS URL.
 
-ChatGPT's default confirmation dialog is the human approval step for non-read-only tools. The server does not add another approval flow. The dialog is not a substitute for server-side checks: every update still checks the current LiveSync revision, validates the path and secret patterns, and saves a before snapshot.
+The server does not authenticate callers or enforce human approval. ChatGPT's default confirmation dialog applies to calls routed through ChatGPT; direct MCP callers are not covered by it. Restrict network access or put the server behind an authenticated gateway. Every write still checks the current LiveSync revision, validates the path and secret patterns, and saves a before snapshot.
 
 ## Available operations
 

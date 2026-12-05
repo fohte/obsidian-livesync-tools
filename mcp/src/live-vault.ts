@@ -66,6 +66,8 @@ type LivesyncClientFactory = (
   options: { readonly requireExistingSalt: true },
 ) => LiveVaultClient
 
+const INITIAL_REFRESH_BATCH_SIZE = 16
+
 const toError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error('LiveSync operation failed')
 
@@ -127,6 +129,7 @@ export class LiveVaultIndex {
     this.lastSequence = sequence
     this.watchChanges(sequence)
     phase.kind = 'document_enumeration'
+    const initialRefreshes: Promise<void>[] = []
     for await (const file of this.dfm.enumerateAllNormalDocs({
       metaOnly: false,
     })) {
@@ -138,19 +141,14 @@ export class LiveVaultIndex {
       const id = await this.dfm.path2id(path)
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) {
-        const current = await this.dfm.getById(id)
-        if (
-          current !== false &&
-          current.deleted !== true &&
-          current.type === 'plain' &&
-          current._rev !== undefined &&
-          isMarkdownPath(current.path)
-        ) {
-          this.pathsById.set(id, current.path)
-          this.index.upsert(current.path, current.data.join(''), current._rev)
+        initialRefreshes.push(this.refresh(id))
+        if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
+          await Promise.all(initialRefreshes)
+          initialRefreshes.length = 0
         }
       }
     }
+    await Promise.all(initialRefreshes)
     phase.kind = 'document_indexing'
     this.loading = false
     const pending = [...this.pendingIds]

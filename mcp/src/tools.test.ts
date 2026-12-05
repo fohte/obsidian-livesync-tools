@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ok } from 'neverthrow'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createMcpServer } from '#tools'
 import { VaultIndex } from '#vault-index'
@@ -172,6 +172,65 @@ describe('MCP tools', () => {
       { name: 'append_note', readOnlyHint: undefined },
       { name: 'update_note', readOnlyHint: undefined },
     ])
+
+    await client.close()
+    await server.close()
+  })
+
+  it('requires exactly one update payload before calling the writer', async () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const writer = new NoteWriter({
+      backend: {
+        read: async () => ok({ content: undefined, rev: undefined }),
+        put: async () => ok(true),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: () => undefined },
+    })
+    const write = vi.spyOn(writer, 'write')
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const missing = await client.callTool({
+      name: 'update_note',
+      arguments: { path: 'Notes/Entry.md', rev: '1-test' },
+    })
+    const both = await client.callTool({
+      name: 'update_note',
+      arguments: {
+        path: 'Notes/Entry.md',
+        rev: '1-test',
+        content: 'replacement',
+        edits: [],
+      },
+    })
+    const output = () => ({
+      missing,
+      both,
+      writerCalls: write.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      missing: {
+        content: [
+          { type: 'text', text: 'provide exactly one of content or edits' },
+        ],
+        isError: true,
+      },
+      both: {
+        content: [
+          { type: 'text', text: 'provide exactly one of content or edits' },
+        ],
+        isError: true,
+      },
+      writerCalls: 0,
+    })
 
     await client.close()
     await server.close()
