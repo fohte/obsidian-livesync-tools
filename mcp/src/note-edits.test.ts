@@ -1,20 +1,36 @@
 import { describe, expect, it } from 'vitest'
 
+import type { NoteEdit } from '#note-edits'
 import { createWriter, MemoryBackend } from '#write-service.test-utils'
+
+const applyNoteEdits = async (content: string, edits: readonly NoteEdit[]) => {
+  const backend = new MemoryBackend()
+  backend.files.set('Notes/Entry.md', {
+    content: Buffer.from(content),
+    rev: '1-test',
+  })
+  const { writer } = createWriter(backend)
+  const result = await writer.write({
+    kind: 'update_edits',
+    path: 'Notes/Entry.md',
+    rev: '1-test',
+    edits,
+  })
+
+  return {
+    result: result.match(
+      (value) => value,
+      (error) => ({ error: error.message }),
+    ),
+    saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+    writes: backend.writes,
+  }
+}
 
 describe('NoteWriter edits', () => {
   it('applies ordered exact and RE2 edits and reports replacement counts', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('red blue blue'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [
+    expect(
+      await applyNoteEdits('red blue blue', [
         { old_text: 'red', new_text: 'green' },
         {
           old_text: '(blue)',
@@ -22,15 +38,8 @@ describe('NoteWriter edits', () => {
           regex: true,
           replace_all: true,
         },
-      ],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -38,29 +47,16 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: 'green [blue] [blue]',
+      writes: 1,
     })
   })
 
   it('replaces a regex match after a surrogate pair', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('😀x'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [{ old_text: 'x', new_text: 'Y', regex: true }],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+    expect(
+      await applyNoteEdits('😀x', [
+        { old_text: 'x', new_text: 'Y', regex: true },
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -68,29 +64,16 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: '😀Y',
+      writes: 1,
     })
   })
 
   it('replaces all regex matches after surrogate pairs', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('😀x😀x'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [{ old_text: 'x', new_text: 'Y', regex: true, replace_all: true }],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+    expect(
+      await applyNoteEdits('😀x😀x', [
+        { old_text: 'x', new_text: 'Y', regex: true, replace_all: true },
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -98,31 +81,45 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: '😀Y😀Y',
+      writes: 1,
+    })
+  })
+
+  it('replaces successive astral matches in replace_all mode', async () => {
+    expect(
+      await applyNoteEdits('😀😀', [
+        { old_text: '.', new_text: 'X', regex: true, replace_all: true },
+      ]),
+    ).toEqual({
+      result: {
+        path: 'Notes/Entry.md',
+        rev: '2-test',
+        replacements: [2],
+        afterSnapshot: 'succeeded',
+      },
+      saved: 'XX',
+      writes: 1,
+    })
+  })
+
+  it('counts successive astral matches in exact-once mode', async () => {
+    expect(
+      await applyNoteEdits('😀😀', [
+        { old_text: '.', new_text: 'X', regex: true },
+      ]),
+    ).toEqual({
+      result: { error: 'edit must match exactly once' },
+      saved: '😀😀',
+      writes: 0,
     })
   })
 
   it('replaces zero-width matches without repeating a terminal empty match', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('baa'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [
+    expect(
+      await applyNoteEdits('baa', [
         { old_text: 'a*', new_text: 'X', regex: true, replace_all: true },
-      ],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -130,36 +127,16 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: 'XbX',
+      writes: 1,
     })
   })
 
   it('inserts around a surrogate pair at zero-width matches', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('😀'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [
-        {
-          old_text: '^|$',
-          new_text: '|',
-          regex: true,
-          replace_all: true,
-        },
-      ],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+    expect(
+      await applyNoteEdits('😀', [
+        { old_text: '^|$', new_text: '|', regex: true, replace_all: true },
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -167,36 +144,21 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: '|😀|',
+      writes: 1,
     })
   })
 
   it('inserts at each line start for a multiline zero-width match', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('alpha\nbeta'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [
+    expect(
+      await applyNoteEdits('alpha\nbeta', [
         {
           old_text: '(?m)^',
           new_text: '- ',
           regex: true,
           replace_all: true,
         },
-      ],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -204,29 +166,16 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: '- alpha\n- beta',
+      writes: 1,
     })
   })
 
   it('allows one zero-width match without replace_all', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('😀'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [{ old_text: '^', new_text: '|', regex: true }],
-    })
-
-    const output = () => ({
-      result: result._unsafeUnwrap(),
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-    })
-
-    expect(output()).toEqual({
+    expect(
+      await applyNoteEdits('😀', [
+        { old_text: '^', new_text: '|', regex: true },
+      ]),
+    ).toEqual({
       result: {
         path: 'Notes/Entry.md',
         rev: '2-test',
@@ -234,31 +183,17 @@ describe('NoteWriter edits', () => {
         afterSnapshot: 'succeeded',
       },
       saved: '|😀',
+      writes: 1,
     })
   })
 
   it('requires a zero-width regex to match exactly once without replace_all', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('blue'),
-      rev: '1-test',
-    })
-    const { writer } = createWriter(backend)
-    const result = await writer.write({
-      kind: 'update_edits',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      edits: [{ old_text: 'x*', new_text: '|', regex: true }],
-    })
-
-    const output = () => ({
-      error: result.isErr() ? result.error.message : undefined,
-      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
-      writes: backend.writes,
-    })
-
-    expect(output()).toEqual({
-      error: 'edit must match exactly once',
+    expect(
+      await applyNoteEdits('blue', [
+        { old_text: 'x*', new_text: '|', regex: true },
+      ]),
+    ).toEqual({
+      result: { error: 'edit must match exactly once' },
       saved: 'blue',
       writes: 0,
     })
