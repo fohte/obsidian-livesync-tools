@@ -137,19 +137,23 @@ export class LivesyncRevisionWriter {
     })
   }
 
+  private waitForReady(): Promise<void> {
+    return waitForLivesyncReady(
+      this.dfm.ready.promise,
+      READY_TIMEOUT_MS,
+      (timeoutMs) =>
+        new Error(
+          `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
+        ),
+    )
+  }
+
   async read(
     path: string,
   ): Promise<Result<LivesyncVaultState, LivesyncRevisionWriterError>> {
     const idResult = await ResultAsync.fromPromise(
       (async (): Promise<string> => {
-        await waitForLivesyncReady(
-          this.dfm.ready.promise,
-          READY_TIMEOUT_MS,
-          (timeoutMs) =>
-            new Error(
-              `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-            ),
-        )
+        await this.waitForReady()
         return this.dfm.path2id(path)
       })(),
       (cause: unknown) => createWriterError(cause, path, 'read'),
@@ -198,14 +202,7 @@ export class LivesyncRevisionWriter {
   ): Promise<Result<string | undefined, LivesyncRevisionWriterError>> {
     const result = await ResultAsync.fromPromise(
       (async (): Promise<string | undefined> => {
-        await waitForLivesyncReady(
-          this.dfm.ready.promise,
-          READY_TIMEOUT_MS,
-          (timeoutMs) =>
-            new Error(
-              `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-            ),
-        )
+        await this.waitForReady()
         const id = await this.dfm.path2id(path)
         const raw = await this.dfm.rawGet<RawEntry>(id)
         return raw === false ? undefined : raw._rev
@@ -224,14 +221,7 @@ export class LivesyncRevisionWriter {
     return this.enqueueWrite(async () => {
       const result = await ResultAsync.fromPromise(
         (async (): Promise<boolean> => {
-          await waitForLivesyncReady(
-            this.dfm.ready.promise,
-            READY_TIMEOUT_MS,
-            (timeoutMs) =>
-              new Error(
-                `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-              ),
-          )
+          await this.waitForReady()
           const id = await this.dfm.path2id(path)
           const plainText = isPlainTextContent(content)
           const blob = new Blob([new Uint8Array(content)], {
@@ -280,14 +270,7 @@ export class LivesyncRevisionWriter {
     return this.enqueueWrite(async () => {
       const result = await ResultAsync.fromPromise(
         (async (): Promise<boolean> => {
-          await waitForLivesyncReady(
-            this.dfm.ready.promise,
-            READY_TIMEOUT_MS,
-            (timeoutMs) =>
-              new Error(
-                `timed out after ${timeoutMs.toString()}ms waiting for CouchDB`,
-              ),
-          )
+          await this.waitForReady()
           return this.dfm.liveSyncLocalDB.deleteDBEntry(path, {
             rev: expectedRevision,
           })

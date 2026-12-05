@@ -1,11 +1,16 @@
 import { err, ok } from 'neverthrow'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(
   (): {
     writerOptions: { readonly requireExistingSalt?: boolean } | undefined
     putResult: 'success' | 'conflict'
-  } => ({ writerOptions: undefined, putResult: 'success' }),
+    readResult: 'success' | 'timeout'
+  } => ({
+    writerOptions: undefined,
+    putResult: 'success',
+    readResult: 'success',
+  }),
 )
 
 vi.mock('livesync/revision-writer', () => {
@@ -20,6 +25,13 @@ vi.mock('livesync/revision-writer', () => {
     }
 
     async read() {
+      if (state.readResult === 'timeout') {
+        return err(
+          new Error('failed to read a LiveSync file', {
+            cause: new Error('timed out after 120000ms waiting for CouchDB'),
+          }),
+        )
+      }
       return ok({ content: undefined, rev: undefined })
     }
 
@@ -48,6 +60,12 @@ vi.mock('livesync/revision-writer', () => {
 
 const { LivesyncApplyStore } = await import('#apply-vault')
 
+beforeEach(() => {
+  state.writerOptions = undefined
+  state.putResult = 'success'
+  state.readResult = 'success'
+})
+
 const couchdbConfig = () => ({
   url: 'http://couchdb.example.test:5984',
   username: 'test-user',
@@ -60,14 +78,15 @@ const couchdbConfig = () => ({
   handleFilenameCaseSensitive: false,
 })
 
-const snapshotApplyResult = (result: unknown) => ({
-  options: state.writerOptions,
-  result,
-})
-
 describe('LivesyncApplyStore', () => {
-  it('requires an existing salt and maps a revision conflict to an apply retry', async () => {
+  it('requires an existing salt for apply writes', () => {
     state.writerOptions = undefined
+    new LivesyncApplyStore(couchdbConfig())
+
+    expect(state.writerOptions).toEqual({ requireExistingSalt: true })
+  })
+
+  it('maps a revision conflict to an apply retry', async () => {
     state.putResult = 'conflict'
     const store = new LivesyncApplyStore(couchdbConfig())
 
@@ -82,9 +101,29 @@ describe('LivesyncApplyStore', () => {
       (error) => ({ kind: 'err' as const, name: error.name }),
     )
 
-    expect(snapshotApplyResult(summary)).toEqual({
-      options: { requireExistingSalt: true },
-      result: { kind: 'ok', value: false },
+    expect(summary).toEqual({ kind: 'ok', value: false })
+  })
+
+  it('preserves connect context when the writer readiness wait times out', async () => {
+    state.readResult = 'timeout'
+    const store = new LivesyncApplyStore(couchdbConfig())
+
+    const result = await store.read('notes/unavailable.md')
+    const summary = result.match(
+      (value) => ({ kind: 'ok' as const, value }),
+      (error) => ({
+        kind: 'err' as const,
+        name: error.name,
+        message: error.message,
+        context: error.context,
+      }),
+    )
+
+    expect(summary).toEqual({
+      kind: 'err',
+      name: 'ApplyError',
+      message: 'timed out after 120000ms waiting for CouchDB',
+      context: { path: 'notes/unavailable.md', operation: 'connect' },
     })
   })
 })

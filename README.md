@@ -13,6 +13,7 @@ The prebuilt container image is `ghcr.io/fohte/obsidian-livesync-backup` and is 
 ### Requirements
 
 - A CouchDB database used by Self-hosted LiveSync, with credentials and the vault's E2E passphrase.
+- For `apply`, the target database must already contain the LiveSync encryption salt; `apply` does not create it.
 - A Git repository and branch where the backup process can push commits.
 - An Octo STS compatible token exchange endpoint and a service account token file readable by the process. The endpoint must grant a GitHub token for the configured repository scope and identity.
 - For `apply`, a local clone of the target Git repository containing the refs to compare.
