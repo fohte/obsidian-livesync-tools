@@ -235,6 +235,145 @@ describe('BackupDaemon', () => {
     })
     await daemon.stop()
   })
+
+  it('waits for a run started after a snapshot request', async () => {
+    const monitor = new StubMonitor()
+    const runCalls: { at: number; requests: readonly unknown[] }[] = []
+    let releaseInitial: (() => void) | undefined
+    let releaseSnapshotRun: (() => void) | undefined
+    let snapshotRunStarted: (() => void) | undefined
+    let initialRunStarted: (() => void) | undefined
+    const initialRun = new Promise<void>((resolve) => {
+      releaseInitial = resolve
+    })
+    const snapshotRun = new Promise<void>((resolve) => {
+      releaseSnapshotRun = resolve
+    })
+    const snapshotStarted = new Promise<void>((resolve) => {
+      snapshotRunStarted = resolve
+    })
+    const initialStarted = new Promise<void>((resolve) => {
+      initialRunStarted = resolve
+    })
+    const daemon = createDaemon(monitor, async (requests) => {
+      runCalls.push({ at: Date.now(), requests })
+      if (runCalls.length === 1) {
+        initialRunStarted?.()
+        await initialRun
+      }
+      if (runCalls.length === 2) {
+        snapshotRunStarted?.()
+        await snapshotRun
+      }
+      return ok(backupResult)
+    })
+
+    const startup = daemon.start()
+    await initialStarted
+    const snapshot = daemon.requestSnapshot({
+      stage: 'before',
+      path: 'notes/first.md',
+    })
+    let snapshotResolved = false
+    void snapshot.then(() => {
+      snapshotResolved = true
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    const duringInitialRun = runCalls.map(({ requests }) => requests)
+    releaseInitial?.()
+    await startup
+    await snapshotStarted
+    const beforeSnapshotRunFinished = {
+      runCalls: runCalls.map(({ requests }) => requests),
+      snapshotResolved,
+    }
+    releaseSnapshotRun?.()
+    const result = await snapshot
+    await daemon.stop()
+
+    const actual = {
+      duringInitialRun,
+      beforeSnapshotRunFinished,
+      result: result.isOk() ? 'ok' : 'error',
+      runCalls,
+    }
+    const expected = {
+      duringInitialRun: [[]],
+      beforeSnapshotRunFinished: {
+        runCalls: [[], [{ stage: 'before', path: 'notes/first.md' }]],
+        snapshotResolved: false,
+      },
+      result: 'ok',
+      runCalls: [
+        { at: Date.parse('2026-01-01T00:00:00.000Z'), requests: [] },
+        {
+          at: Date.parse('2026-01-01T00:00:00.001Z'),
+          requests: [{ stage: 'before', path: 'notes/first.md' }],
+        },
+      ],
+    }
+    expectOutput(actual, expected)
+  })
+
+  it('shares one follow-up run among snapshot requests waiting during a backup', async () => {
+    const monitor = new StubMonitor()
+    const runCalls: unknown[][] = []
+    let releaseInitial: (() => void) | undefined
+    let releaseSnapshotRun: (() => void) | undefined
+    let snapshotRunStarted: (() => void) | undefined
+    let initialRunStarted: (() => void) | undefined
+    const initialRun = new Promise<void>((resolve) => {
+      releaseInitial = resolve
+    })
+    const snapshotRun = new Promise<void>((resolve) => {
+      releaseSnapshotRun = resolve
+    })
+    const snapshotStarted = new Promise<void>((resolve) => {
+      snapshotRunStarted = resolve
+    })
+    const initialStarted = new Promise<void>((resolve) => {
+      initialRunStarted = resolve
+    })
+    const daemon = createDaemon(monitor, async (requests) => {
+      runCalls.push([...requests])
+      if (runCalls.length === 1) {
+        initialRunStarted?.()
+        await initialRun
+      }
+      if (runCalls.length === 2) {
+        snapshotRunStarted?.()
+        await snapshotRun
+      }
+      return ok(backupResult)
+    })
+
+    const startup = daemon.start()
+    await initialStarted
+    const first = daemon.requestSnapshot({ stage: 'before', path: 'a.md' })
+    const second = daemon.requestSnapshot({ stage: 'after', path: 'b.md' })
+    releaseInitial?.()
+    await startup
+    await snapshotStarted
+    releaseSnapshotRun?.()
+    const results = await Promise.all([first, second])
+    await daemon.stop()
+
+    const actual = {
+      runCalls,
+      results: results.map((result) => (result.isOk() ? 'ok' : 'error')),
+    }
+    const expected = {
+      runCalls: [
+        [],
+        [
+          { stage: 'before', path: 'a.md' },
+          { stage: 'after', path: 'b.md' },
+        ],
+      ],
+      results: ['ok', 'ok'],
+    }
+    expectOutput(actual, expected)
+  })
 })
 
 describe('CouchDbChangesMonitor', () => {

@@ -4,7 +4,11 @@ import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
 import { err, ok, Result, ResultAsync } from 'neverthrow'
 
 import type { BackupConfig } from '#config'
-import type { CommitOutcome, GitOperationError } from '#git-backup'
+import type {
+  CommitOutcome,
+  GitOperationError,
+  SnapshotRequest,
+} from '#git-backup'
 import { makeCommitMessage } from '#git-backup'
 import type { Logger } from '#logger'
 
@@ -106,6 +110,7 @@ const performBackup = async (
   git: GitBackend,
   filter: ExcludeFilter,
   snapshotAt: Date,
+  snapshotRequests: readonly SnapshotRequest[],
 ): Promise<Result<BackupResult, VaultFetchError | GitOperationError>> => {
   const { logger } = deps
 
@@ -133,7 +138,7 @@ const performBackup = async (
   logger.info('fetch_done', { fetched, excluded, masked, written })
 
   const commitResult = await git.commitAndPush(
-    makeCommitMessage({ snapshotAt }),
+    makeCommitMessage({ snapshotAt, snapshotRequests }),
   )
   if (commitResult.isErr()) return err(commitResult.error)
   const outcome = commitResult.value
@@ -153,13 +158,21 @@ const performBackup = async (
 export const runBackup = async (
   config: BackupConfig,
   deps: BackupDependencies,
+  snapshotRequests: readonly SnapshotRequest[] = [],
 ): Promise<Result<BackupResult, VaultFetchError | GitOperationError>> => {
   const { logger, now } = deps
   const snapshotAt = now()
   const filter = new ExcludeFilter(config.exclude)
   const git = deps.gitFactory(config)
 
-  const result = await performBackup(config, deps, git, filter, snapshotAt)
+  const result = await performBackup(
+    config,
+    deps,
+    git,
+    filter,
+    snapshotAt,
+    snapshotRequests,
+  )
   cleanupGitSafely(git, logger)
   return result
 }

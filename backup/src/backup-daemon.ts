@@ -1,8 +1,8 @@
-import { Result, ResultAsync } from 'neverthrow'
+import { err, ok, Result, ResultAsync } from 'neverthrow'
 
 import type { BackupResult } from '#backup'
 import type { ChangesFeedClient, CouchDbSequence } from '#changes-feed'
-import { GitOperationError } from '#git-backup'
+import { GitOperationError, type SnapshotRequest } from '#git-backup'
 import type { Logger } from '#logger'
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000
@@ -121,7 +121,9 @@ export class CouchDbChangesMonitor implements ChangesMonitor {
 
 export interface BackupDaemonDependencies {
   readonly monitor: ChangesMonitor
-  readonly runBackup: () => Promise<Result<BackupResult, unknown>>
+  readonly runBackup: (
+    snapshotRequests: readonly SnapshotRequest[],
+  ) => Promise<Result<BackupResult, unknown>>
   readonly captureFailure: (error: unknown) => void
   readonly logger: Logger
   readonly clock?: Clock
@@ -135,6 +137,10 @@ export class BackupDaemon {
   private debounceTimer: ReturnType<typeof setTimeout> | undefined
   private dailyTimer: ReturnType<typeof setTimeout> | undefined
   private currentRun: Promise<void> | undefined
+  private pendingSnapshotRequests: {
+    readonly request: SnapshotRequest
+    readonly resolve: (result: Result<void, unknown>) => void
+  }[] = []
   private queuedRun = false
   private stopped = false
 
@@ -161,6 +167,24 @@ export class BackupDaemon {
     }
     await this.dependencies.monitor.stop()
     await this.currentRun
+    for (const pending of this.pendingSnapshotRequests.splice(0)) {
+      // eslint-disable-next-line neverthrow/must-use-result -- the waiting endpoint consumes this Result when its Promise resolves
+      pending.resolve(err(new Error('backup daemon stopped before snapshot')))
+    }
+  }
+
+  requestSnapshot(request: SnapshotRequest): Promise<Result<void, unknown>> {
+    if (this.stopped)
+      return Promise.resolve(err(new Error('backup daemon stopped')))
+    const result = new Promise<Result<void, unknown>>((resolve) => {
+      this.pendingSnapshotRequests.push({ request, resolve })
+    })
+    if (this.currentRun) {
+      this.queuedRun = true
+    } else {
+      void this.executeBackup()
+    }
+    return result
   }
 
   private onChange(): void {
@@ -201,33 +225,44 @@ export class BackupDaemon {
       this.queuedRun = true
       return this.currentRun
     }
-    const execution = this.performBackup().finally(() => {
-      this.currentRun = undefined
-      if (this.queuedRun && !this.stopped) {
-        this.queuedRun = false
-        this.requestBackup()
-      }
-    })
+    const snapshotRequests = this.pendingSnapshotRequests.splice(0)
+    const execution = this.performBackup(
+      snapshotRequests.map(({ request }) => request),
+    )
+      .then((result) => {
+        for (const pending of snapshotRequests) pending.resolve(result)
+      })
+      .finally(() => {
+        this.currentRun = undefined
+        if (this.queuedRun && !this.stopped) {
+          this.queuedRun = false
+          this.requestBackup()
+        }
+      })
     this.currentRun = execution
     return execution
   }
 
-  private async performBackup(): Promise<void> {
+  private async performBackup(
+    snapshotRequests: readonly SnapshotRequest[],
+  ): Promise<Result<void, unknown>> {
     for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
       const result = await ResultAsync.fromPromise(
-        Promise.resolve().then(() => this.dependencies.runBackup()),
+        Promise.resolve().then(() =>
+          this.dependencies.runBackup(snapshotRequests),
+        ),
         (cause) => cause,
       )
       if (result.isErr()) {
         this.logBackupFailure(result.error)
-        return
+        return err(result.error)
       }
       const backupResult = result.value
-      if (backupResult.isOk()) return
+      if (backupResult.isOk()) return ok(undefined)
       const error = backupResult.error
       if (!(error instanceof GitOperationError) || error.operation !== 'push') {
         this.logBackupFailure(error)
-        return
+        return err(error)
       }
       if (attempt < MAX_PUSH_ATTEMPTS) {
         this.dependencies.logger.warn('backup_push_retry', { count: attempt })
@@ -248,7 +283,9 @@ export class BackupDaemon {
           kind: 'sentry',
         })
       }
+      return err(error)
     }
+    return err(new Error('backup did not complete'))
   }
 
   private logBackupFailure(error: unknown): void {

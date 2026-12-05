@@ -7,6 +7,10 @@ export interface BackupConfig {
     debounceMs: number
     maxWaitMs: number
   }
+  snapshotHttp?: {
+    host: string
+    port: number
+  }
   git: {
     repository: string
     branch: string
@@ -85,6 +89,19 @@ const positiveInteger = (
   return ok(parsed)
 }
 
+const optionalPort = (
+  env: EnvSource,
+  key: string,
+): Result<number | undefined, ConfigError> => {
+  const value = env[key]
+  if (value === undefined || value === '') return ok(undefined)
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 65_535) {
+    return err(new ConfigError(`invalid port env: ${key}`))
+  }
+  return ok(parsed)
+}
+
 export const loadConfig = (
   env: EnvSource = process.env,
 ): Result<BackupConfig, ConfigError> => {
@@ -101,6 +118,18 @@ export const loadConfig = (
   if (debounceMs.isErr()) return err(debounceMs.error)
   const maxWaitMs = positiveInteger(env, 'BACKUP_MAX_WAIT_MS', 30 * 60_000)
   if (maxWaitMs.isErr()) return err(maxWaitMs.error)
+  const snapshotPort = optionalPort(env, 'BACKUP_SNAPSHOT_PORT')
+  if (snapshotPort.isErr()) return err(snapshotPort.error)
+  const snapshotHost = env['BACKUP_SNAPSHOT_HOST']
+  if (
+    snapshotPort.value === undefined &&
+    snapshotHost !== undefined &&
+    snapshotHost !== ''
+  ) {
+    return err(
+      new ConfigError('BACKUP_SNAPSHOT_HOST requires BACKUP_SNAPSHOT_PORT'),
+    )
+  }
   const octoStsUrl = required(env, 'OCTO_STS_URL')
   if (octoStsUrl.isErr()) return err(octoStsUrl.error)
   const octoStsScope = required(env, 'OCTO_STS_SCOPE')
@@ -116,6 +145,17 @@ export const loadConfig = (
       debounceMs: debounceMs.value,
       maxWaitMs: maxWaitMs.value,
     },
+    ...(snapshotPort.value === undefined
+      ? {}
+      : {
+          snapshotHttp: {
+            host:
+              snapshotHost === undefined || snapshotHost === ''
+                ? '127.0.0.1'
+                : snapshotHost,
+            port: snapshotPort.value,
+          },
+        }),
     git: {
       repository: gitRepository.value,
       branch: gitBranch.value,

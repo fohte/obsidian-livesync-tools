@@ -78,6 +78,37 @@ describe('loadConfig', () => {
     ).toEqual({ debounceMs: 1000, maxWaitMs: 2500 })
   })
 
+  it('enables the snapshot endpoint only when its port is configured', () => {
+    expect(
+      loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: '8123',
+        BACKUP_SNAPSHOT_HOST: '0.0.0.0',
+      })._unsafeUnwrap().snapshotHttp,
+    ).toEqual({ host: '0.0.0.0', port: 8123 })
+  })
+
+  it('defaults the snapshot endpoint bind address to loopback', () => {
+    expect(
+      loadConfig({
+        ...fullEnv(),
+        BACKUP_SNAPSHOT_PORT: '8123',
+      })._unsafeUnwrap().snapshotHttp,
+    ).toEqual({ host: '127.0.0.1', port: 8123 })
+  })
+
+  it.each(['0', '-1', '65536', '1.5', 'invalid'])(
+    'rejects invalid snapshot ports %s',
+    (value) => {
+      expect(
+        loadConfig({
+          ...fullEnv(),
+          BACKUP_SNAPSHOT_PORT: value,
+        })._unsafeUnwrapErr().message,
+      ).toBe('invalid port env: BACKUP_SNAPSHOT_PORT')
+    },
+  )
+
   it.each(['0', '-1', '1.5', 'invalid'])(
     'rejects invalid backup intervals %s',
     (value) => {

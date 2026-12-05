@@ -6,7 +6,7 @@ This project is not affiliated with or endorsed by Obsidian or the Self-hosted L
 
 ## Backup
 
-The backup command reads a vault from CouchDB, applies path exclusions and secret masking, then commits the resulting files to a Git repository. The `daemon` command watches CouchDB changes and periodically creates backups. The `apply` command reads commits from a local Git checkout and applies their file changes to CouchDB.
+The backup command reads a vault from CouchDB, applies path exclusions and secret masking, then commits the resulting files to a Git repository. The `daemon` command watches CouchDB changes and periodically creates backups. It can also expose an optional HTTP endpoint for MCP snapshot requests. The `apply` command reads commits from a local Git checkout and applies their file changes to CouchDB.
 
 The prebuilt container image is `ghcr.io/fohte/obsidian-livesync-backup` and is published with the `latest` tag.
 
@@ -45,6 +45,8 @@ Copy `.env.example` to `.env` and replace the example values. Keep credentials a
 | `OCTO_STS_SA_TOKEN_PATH`                                                         | Backup only | Path to the service account token file.                                                                                                 |
 | `BACKUP_DEBOUNCE_MS`                                                             | No          | Daemon change debounce interval in milliseconds; defaults to `300000` (5 minutes).                                                      |
 | `BACKUP_MAX_WAIT_MS`                                                             | No          | Maximum time in milliseconds to wait while changes continue; defaults to `1800000` (30 minutes).                                        |
+| `BACKUP_SNAPSHOT_PORT`                                                           | No          | Enables `POST /snapshots` on this port; disabled when unset.                                                                            |
+| `BACKUP_SNAPSHOT_HOST`                                                           | No          | Snapshot endpoint bind address; defaults to `127.0.0.1` and requires `BACKUP_SNAPSHOT_PORT`.                                            |
 | `SENTRY_DSN`                                                                     | No          | Optional Sentry DSN. Set `SENTRY_ENVIRONMENT` as well when enabling Sentry.                                                             |
 | `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`                                           | No          | Optional Sentry environment and release settings. `SENTRY_ENVIRONMENT` is required when `SENTRY_DSN` is set.                            |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | No          | Optional OpenTelemetry exporter settings.                                                                                               |
@@ -68,6 +70,8 @@ docker run --rm \
 ### Run continuously
 
 Pass `daemon` to monitor CouchDB changes. The daemon runs a backup on startup, debounces changes using `BACKUP_DEBOUNCE_MS` and `BACKUP_MAX_WAIT_MS`, and also runs a daily backup.
+
+When `BACKUP_SNAPSHOT_PORT` is set, `POST /snapshots` accepts a JSON body with `stage` (`before` or `after`) and `path`. The request waits for a new backup run and returns success only if the run pushed successfully or had no changes to commit. Snapshot requests handled by the same run are listed separately in its commit message. The endpoint is disabled by default and binds to loopback unless `BACKUP_SNAPSHOT_HOST` is set.
 
 ```sh
 docker run --rm \

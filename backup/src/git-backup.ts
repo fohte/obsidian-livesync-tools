@@ -72,13 +72,27 @@ const removeAllFiles = (dir: string): void => {
 
 export interface MakeCommitMessageInput {
   readonly snapshotAt: Date
+  readonly snapshotRequests?: readonly SnapshotRequest[]
+}
+
+export interface SnapshotRequest {
+  readonly stage: 'before' | 'after'
+  readonly path: string
 }
 
 export const makeCommitMessage = ({
   snapshotAt,
+  snapshotRequests = [],
 }: MakeCommitMessageInput): string => {
   const iso = formatJstIso8601(snapshotAt)
-  return `chore(backup): snapshot at ${iso}`
+  const subject = `chore(backup): snapshot at ${iso}`
+  if (snapshotRequests.length === 0) return subject
+  const requestLines = snapshotRequests.map((request) => {
+    const beforeMarker =
+      request.stage === 'before' ? ' snapshot=before-mcp-write' : ''
+    return `via=mcp stage=${request.stage} path=${JSON.stringify(request.path)}${beforeMarker}`
+  })
+  return `${subject}\n\n${requestLines.join('\n')}`
 }
 
 const formatJstIso8601 = (date: Date): string => {
