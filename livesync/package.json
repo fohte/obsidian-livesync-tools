@@ -15,7 +15,8 @@
     "test:unit": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "minimatch": "10.2.6"
+    "minimatch": "10.2.6",
+    "neverthrow": "8.2.0"
   },
   "devDependencies": {
     "diff-match-patch": "1.0.5"
