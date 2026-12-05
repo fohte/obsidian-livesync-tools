@@ -34,6 +34,8 @@ if (configResult.isErr()) {
         ? new NoteWriter({
             backend: new LivesyncRevisionWriter(config.couchdb),
             exclude: config.exclude,
+            handleFilenameCaseSensitive:
+              config.couchdb.handleFilenameCaseSensitive,
             snapshotUrl: config.snapshotUrl,
             index,
             logger,

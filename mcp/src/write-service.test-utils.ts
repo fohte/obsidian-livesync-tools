@@ -44,12 +44,14 @@ export const createWriter = (
   backend: VaultWriteBackend = new MemoryBackend(),
   exclude = defaultExclude,
   fetcher: typeof fetch = () => Promise.resolve(snapshotResponse()),
+  handleFilenameCaseSensitive = false,
 ) => {
   const events: { readonly event: string; readonly fields: unknown }[] = []
   const index = new VaultIndex(exclude)
   const writer = new NoteWriter({
     backend,
     exclude,
+    handleFilenameCaseSensitive,
     snapshotUrl: 'http://backup.example.invalid/snapshots',
     index,
     logger: {

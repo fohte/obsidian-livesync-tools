@@ -188,6 +188,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
       logger: { error: () => undefined },
@@ -227,6 +228,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
       logger: { error: () => undefined },
@@ -294,6 +296,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: {
@@ -374,6 +377,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },
@@ -421,6 +425,7 @@ describe('MCP tools', () => {
         put: async () => ok(true),
       },
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },
@@ -473,6 +478,7 @@ describe('MCP tools', () => {
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: { error: () => undefined },

@@ -123,6 +123,17 @@ export class VaultIndex {
     return this.notes.get(id)
   }
 
+  findByPath(
+    path: string,
+    handleFilenameCaseSensitive: boolean,
+  ): IndexedNote | undefined {
+    if (handleFilenameCaseSensitive) return this.fetch(path)
+    const normalizedPath = path.toLowerCase()
+    return [...this.notes.values()].find(
+      (note) => note.path.toLowerCase() === normalizedPath,
+    )
+  }
+
   listNotes(offset = 0, limit = 100): readonly ListedNote[] {
     return [...this.notes.values()]
       .sort((a, b) => a.path.localeCompare(b.path))

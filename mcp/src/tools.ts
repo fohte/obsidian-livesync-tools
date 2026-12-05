@@ -31,6 +31,10 @@ const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
     'revision_conflict',
     'Revision conflict. Fetch the latest note revision and retry.',
   ],
+  [
+    'revision_unavailable',
+    'Note revision is unavailable. Fetch the note again.',
+  ],
   ['secret_pattern', 'The note matches a configured secret pattern.'],
   ['nul_character', 'The note contains an unsupported NUL character.'],
   ['invalid_utf8', 'The note is not valid UTF-8 text.'],

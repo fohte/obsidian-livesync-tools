@@ -72,6 +72,7 @@ export type NoteWriteRequest =
 export interface NoteWriterOptions {
   readonly backend: VaultWriteBackend
   readonly exclude: ExcludeConfig
+  readonly handleFilenameCaseSensitive: boolean
   readonly snapshotUrl: string
   readonly index: VaultIndex
   readonly logger: Pick<SafeLogger, 'error'>
@@ -148,7 +149,10 @@ export class NoteWriter {
     if (this.filter.isPathExcluded(path))
       return err(noteWriteError('excluded_path', 'path is excluded'))
 
-    const indexedNote = this.options.index.fetch(path)
+    const indexedNote = this.options.index.findByPath(
+      path,
+      this.options.handleFilenameCaseSensitive,
+    )
     if (request.kind === 'create' && indexedNote !== undefined) {
       return err(noteWriteError('note_exists', 'note already exists'))
     }
@@ -157,7 +161,9 @@ export class NoteWriter {
       indexedNote !== undefined &&
       indexedNote.rev === undefined
     ) {
-      return err(noteWriteError('revision_conflict', 'revision conflict'))
+      return err(
+        noteWriteError('revision_unavailable', 'note revision is unavailable'),
+      )
     }
 
     const readResult = await this.options.backend.read(path)
