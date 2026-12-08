@@ -30,7 +30,7 @@ if (configResult.isErr()) {
     process.exitCode = 1
   } else {
     const writer =
-      config.writeEnabled && config.snapshotUrl !== undefined
+      config.writeEnabled && config.snapshotUrl !== undefined && vault.canWrite
         ? new NoteWriter({
             backend: new LivesyncRevisionWriter(config.couchdb),
             exclude: config.exclude,

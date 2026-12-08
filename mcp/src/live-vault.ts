@@ -61,6 +61,7 @@ export interface LiveVaultClient {
   }): AsyncIterable<
     | false
     | {
+        readonly _id: string
         readonly path: string
         readonly data: string[]
         readonly type?: string
@@ -95,6 +96,7 @@ export class LiveVaultIndex {
   private lastSequence: string | number = 0
   private loading = true
   private closed = false
+  private writeSafe = true
 
   constructor(
     couchdb: CouchDbConfig,
@@ -112,6 +114,10 @@ export class LiveVaultIndex {
       this.initialize(phase),
       (cause) => new LiveVaultStartupError(phase.kind, cause),
     )
+  }
+
+  get canWrite(): boolean {
+    return this.writeSafe
   }
 
   close(): ResultAsync<void, Error> {
@@ -143,7 +149,26 @@ export class LiveVaultIndex {
     this.lastSequence = sequence
     this.watchChanges(sequence)
     phase.kind = 'document_enumeration'
-    const initialRefreshes: Promise<void>[] = []
+    const initialRefreshes: Promise<{
+      readonly derivedId: string
+      readonly enumeratedId: string
+      readonly outcome: RefreshOutcome | 'error'
+    }>[] = []
+    let mismatchCount = 0
+    const collectInitialRefreshes = async (): Promise<void> => {
+      const refreshes = await Promise.all(initialRefreshes)
+      for (const refresh of refreshes) {
+        if (refresh.outcome !== 'missing') continue
+        if (refresh.enumeratedId !== refresh.derivedId) {
+          mismatchCount += 1
+        } else {
+          this.logger.error('mcp_index_initial_refresh_failed', {
+            kind: 'not_found',
+          })
+        }
+      }
+      initialRefreshes.length = 0
+    }
     for await (const file of this.dfm.enumerateAllNormalDocs({
       metaOnly: false,
     })) {
@@ -172,15 +197,24 @@ export class LiveVaultIndex {
           this.refreshDuringStartup(id, {
             path,
             data: file.data,
-          }),
+          }).then((outcome) => ({
+            derivedId: id,
+            enumeratedId: file._id,
+            outcome,
+          })),
         )
-        if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
-          await Promise.all(initialRefreshes)
-          initialRefreshes.length = 0
-        }
+        if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE)
+          await collectInitialRefreshes()
       }
     }
-    await Promise.all(initialRefreshes)
+    await collectInitialRefreshes()
+    if (mismatchCount > 0) {
+      this.writeSafe = false
+      this.logger.error('mcp_livesync_settings_mismatch', {
+        kind: 'document_id_mismatch',
+        count: mismatchCount,
+      })
+    }
     phase.kind = 'document_indexing'
     this.loading = false
     const pending = [...this.pendingIds]
@@ -294,19 +328,18 @@ export class LiveVaultIndex {
   private async refreshDuringStartup(
     id: string,
     fallback?: { readonly path: string; readonly data: readonly string[] },
-  ): Promise<void> {
+  ): Promise<RefreshOutcome | 'error'> {
     const result = await ResultAsync.fromPromise(
       this.refresh(id),
       toError,
     ).andThen((refreshResult) => refreshResult)
-    result.match(
+    return result.match(
       (outcome) => {
-        if (fallback === undefined || outcome !== 'missing') return
-        this.logger.error('mcp_index_initial_refresh_failed', {
-          kind: 'not_found',
-        })
-        this.pathsById.set(id, fallback.path)
-        this.index.upsert(fallback.path, fallback.data.join(''))
+        if (fallback !== undefined && outcome === 'missing') {
+          this.pathsById.set(id, fallback.path)
+          this.index.upsert(fallback.path, fallback.data.join(''))
+        }
+        return outcome
       },
       (error) => {
         this.logger.error('mcp_index_initial_refresh_failed', {
@@ -316,6 +349,7 @@ export class LiveVaultIndex {
           this.pathsById.set(id, fallback.path)
           this.index.upsert(fallback.path, fallback.data.join(''))
         }
+        return 'error'
       },
     )
   }
