@@ -68,6 +68,8 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly pathIds = new Map<string, string>()
   readonly path2idErrors = new Map<string, Error>()
   readonly getByIdErrors = new Map<string, Error>()
+  subsequentFiles: (false | VaultFile)[] | undefined
+  private enumerationCount = 0
   enumerationDelayMs = 0
   enumerationPause: (() => Promise<void>) | undefined
   delayedRead: Promise<false | VaultFile> | undefined
@@ -111,7 +113,11 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
 
   async *enumerateAllNormalDocs(): AsyncIterable<false | VaultFile> {
-    for (const file of this.initialFiles) {
+    const files =
+      this.enumerationCount++ === 0
+        ? this.initialFiles
+        : (this.subsequentFiles ?? this.initialFiles)
+    for (const file of files) {
       yield file === false ? false : { ...file, _rev: file._rev ?? '1-test' }
       if (this.enumerationDelayMs > 0) {
         await new Promise((resolve) =>
@@ -197,6 +203,132 @@ describe('LiveVaultIndex', () => {
     })
   })
 
+  it('disables writes when a missing derived id still has an enumerated note', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Welcome.md',
+      type: 'plain',
+      data: ['The note remains in the vault.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const derivedId = 'f%3Awrong-derived-id'
+    client.pathIds.set(file.path, derivedId)
+    client.getByIdErrors.set(
+      derivedId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      notes: index.listNotes(),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: false,
+      notes: [
+        {
+          id: file.path,
+          title: 'Welcome',
+          url: 'obsidian://open?file=Journal%2FWelcome.md',
+          tags: [],
+        },
+      ],
+      errors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    })
+  })
+
+  it('keeps writes enabled when derived ids match the vault', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Welcome.md',
+      type: 'plain',
+      data: ['The note can be fetched by its derived id.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      note: index.fetch(file.path),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      note: {
+        id: file.path,
+        path: file.path,
+        title: 'Welcome',
+        url: 'obsidian://open?file=Journal%2FWelcome.md',
+        text: 'The note can be fetched by its derived id.',
+        snippetSource: 'The note can be fetched by its derived id.',
+        tags: [],
+        rev: '1-test',
+      },
+      errors: [],
+    })
+  })
+
+  it('keeps writes enabled when a missing note was deleted during startup', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Deleted.md',
+      type: 'plain',
+      data: ['This note was deleted during startup.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const derivedId = 'f%3Adeleted-note'
+    client.pathIds.set(file.path, derivedId)
+    client.getByIdErrors.set(
+      derivedId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    client.subsequentFiles = []
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      note: index.fetch(file.path),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      note: {
+        id: file.path,
+        path: file.path,
+        title: 'Deleted',
+        url: 'obsidian://open?file=Journal%2FDeleted.md',
+        text: 'This note was deleted during startup.',
+        snippetSource: 'This note was deleted during startup.',
+        tags: [],
+      },
+      errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
+    })
+  })
+
   it('continues startup when an enumerated note cannot be re-fetched', async () => {
     const unavailableFile: VaultFile = {
       path: 'Journal/Unavailable.md',
@@ -234,6 +366,7 @@ describe('LiveVaultIndex', () => {
       temporarilyUnavailableId,
       Object.assign(new Error('temporary read failure'), { status: 503 }),
     )
+    client.subsequentFiles = [temporarilyUnavailableFile, availableFile]
     client.enumerationDelayMs = 25
     const logger = {
       info: vi.fn(),
@@ -245,6 +378,7 @@ describe('LiveVaultIndex', () => {
     const start = await vault.start()
     const output = (): unknown => ({
       started: start.isOk(),
+      canWrite: vault.canWrite,
       notes: index.listNotes(),
       unavailable: index.fetch(unavailableFile.path),
       temporarilyUnavailable: {
@@ -256,6 +390,7 @@ describe('LiveVaultIndex', () => {
 
     expect(output()).toEqual({
       started: true,
+      canWrite: true,
       notes: [
         {
           id: 'Journal/Available.md',
@@ -290,8 +425,8 @@ describe('LiveVaultIndex', () => {
         rev: undefined,
       },
       errors: [
-        ['mcp_index_initial_refresh_failed', { kind: 'not_found' }],
         ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_index_initial_refresh_failed', { kind: 'not_found' }],
       ],
     })
   })

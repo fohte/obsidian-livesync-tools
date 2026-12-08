@@ -95,6 +95,7 @@ export class LiveVaultIndex {
   private lastSequence: string | number = 0
   private loading = true
   private closed = false
+  private writeSafe = true
 
   constructor(
     couchdb: CouchDbConfig,
@@ -112,6 +113,10 @@ export class LiveVaultIndex {
       this.initialize(phase),
       (cause) => new LiveVaultStartupError(phase.kind, cause),
     )
+  }
+
+  get canWrite(): boolean {
+    return this.writeSafe
   }
 
   close(): ResultAsync<void, Error> {
@@ -144,6 +149,7 @@ export class LiveVaultIndex {
     this.watchChanges(sequence)
     phase.kind = 'document_enumeration'
     const initialRefreshes: Promise<void>[] = []
+    const missingStartupPaths = new Map<string, string>()
     for await (const file of this.dfm.enumerateAllNormalDocs({
       metaOnly: false,
     })) {
@@ -169,10 +175,14 @@ export class LiveVaultIndex {
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) {
         initialRefreshes.push(
-          this.refreshDuringStartup(id, {
-            path,
-            data: file.data,
-          }),
+          this.refreshDuringStartup(
+            id,
+            {
+              path,
+              data: file.data,
+            },
+            missingStartupPaths,
+          ),
         )
         if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
           await Promise.all(initialRefreshes)
@@ -181,6 +191,7 @@ export class LiveVaultIndex {
       }
     }
     await Promise.all(initialRefreshes)
+    await this.checkStartupDocumentIds(missingStartupPaths)
     phase.kind = 'document_indexing'
     this.loading = false
     const pending = [...this.pendingIds]
@@ -294,6 +305,7 @@ export class LiveVaultIndex {
   private async refreshDuringStartup(
     id: string,
     fallback?: { readonly path: string; readonly data: readonly string[] },
+    missingStartupPaths?: Map<string, string>,
   ): Promise<void> {
     const result = await ResultAsync.fromPromise(
       this.refresh(id),
@@ -302,9 +314,7 @@ export class LiveVaultIndex {
     result.match(
       (outcome) => {
         if (fallback === undefined || outcome !== 'missing') return
-        this.logger.error('mcp_index_initial_refresh_failed', {
-          kind: 'not_found',
-        })
+        missingStartupPaths?.set(id, fallback.path)
         this.pathsById.set(id, fallback.path)
         this.index.upsert(fallback.path, fallback.data.join(''))
       },
@@ -316,6 +326,60 @@ export class LiveVaultIndex {
           this.pathsById.set(id, fallback.path)
           this.index.upsert(fallback.path, fallback.data.join(''))
         }
+      },
+    )
+  }
+
+  private async checkStartupDocumentIds(
+    missingStartupPaths: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    if (missingStartupPaths.size === 0) return
+
+    const pathsToCheck = new Set(missingStartupPaths.values())
+    const existingPaths = new Set<string>()
+    const result = await ResultAsync.fromPromise(
+      (async () => {
+        for await (const file of this.dfm.enumerateAllNormalDocs({
+          metaOnly: true,
+        })) {
+          if (
+            file !== false &&
+            file.deleted !== true &&
+            file.type === 'plain' &&
+            pathsToCheck.has(file.path)
+          ) {
+            existingPaths.add(file.path)
+            pathsToCheck.delete(file.path)
+            if (pathsToCheck.size === 0) break
+          }
+        }
+      })(),
+      toError,
+    )
+
+    result.match(
+      () => {
+        let mismatchCount = 0
+        for (const path of missingStartupPaths.values()) {
+          if (existingPaths.has(path)) {
+            mismatchCount += 1
+          } else {
+            this.logger.error('mcp_index_initial_refresh_failed', {
+              kind: 'not_found',
+            })
+          }
+        }
+        if (mismatchCount === 0) return
+        this.writeSafe = false
+        this.logger.error('mcp_livesync_settings_mismatch', {
+          kind: 'document_id_mismatch',
+          count: mismatchCount,
+        })
+      },
+      (error) => {
+        this.logger.error('mcp_index_initial_id_check_failed', {
+          kind: classifyErrorKind(error),
+        })
       },
     )
   }
