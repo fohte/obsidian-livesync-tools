@@ -17,6 +17,7 @@ vi.mock('livesync', () => ({
 }))
 
 type VaultFile = {
+  readonly _id?: string
   readonly path: string
   readonly data: string[]
   readonly _rev?: string
@@ -68,9 +69,6 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly pathIds = new Map<string, string>()
   readonly path2idErrors = new Map<string, Error>()
   readonly getByIdErrors = new Map<string, Error>()
-  subsequentFiles: (false | VaultFile)[] | undefined
-  subsequentEnumerationError: Error | undefined
-  private enumerationCount = 0
   enumerationDelayMs = 0
   enumerationPause: (() => Promise<void>) | undefined
   delayedRead: Promise<false | VaultFile> | undefined
@@ -113,15 +111,17 @@ class FakeLivesyncClient implements LiveVaultClient {
     return Promise.resolve(this.pathIds.get(path) ?? path)
   }
 
-  async *enumerateAllNormalDocs(): AsyncIterable<false | VaultFile> {
-    const initialEnumeration = this.enumerationCount++ === 0
-    if (!initialEnumeration && this.subsequentEnumerationError !== undefined)
-      throw this.subsequentEnumerationError
-    const files = initialEnumeration
-      ? this.initialFiles
-      : (this.subsequentFiles ?? this.initialFiles)
-    for (const file of files) {
-      yield file === false ? false : { ...file, _rev: file._rev ?? '1-test' }
+  async *enumerateAllNormalDocs(): AsyncIterable<
+    false | (VaultFile & { readonly _id: string })
+  > {
+    for (const file of this.initialFiles) {
+      yield file === false
+        ? false
+        : {
+            ...file,
+            _id: file._id ?? file.path,
+            _rev: file._rev ?? '1-test',
+          }
       if (this.enumerationDelayMs > 0) {
         await new Promise((resolve) =>
           setTimeout(resolve, this.enumerationDelayMs),
@@ -208,6 +208,7 @@ describe('LiveVaultIndex', () => {
 
   it('disables writes when a missing derived id still has an enumerated note', async () => {
     const file: VaultFile = {
+      _id: 'f%3Aactual-vault-id',
       path: 'Journal/Welcome.md',
       type: 'plain',
       data: ['The note remains in the vault.'],
@@ -291,6 +292,7 @@ describe('LiveVaultIndex', () => {
 
   it('keeps writes enabled when a missing note was deleted during startup', async () => {
     const file: VaultFile = {
+      _id: 'f%3Adeleted-note',
       path: 'Journal/Deleted.md',
       type: 'plain',
       data: ['This note was deleted during startup.'],
@@ -303,7 +305,6 @@ describe('LiveVaultIndex', () => {
       derivedId,
       Object.assign(new Error('document is missing'), { status: 404 }),
     )
-    client.subsequentFiles = []
     const logger = { info: vi.fn(), error: vi.fn() }
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
     const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
@@ -332,59 +333,15 @@ describe('LiveVaultIndex', () => {
     })
   })
 
-  it('keeps writes enabled when the startup existence recheck fails temporarily', async () => {
-    const file: VaultFile = {
-      path: 'Journal/Unavailable.md',
-      type: 'plain',
-      data: ['The existence recheck is temporarily unavailable.'],
-    }
-    const database = new FakeChangesDatabase()
-    const client = new FakeLivesyncClient(database, [file])
-    const derivedId = 'f%3Aunavailable-note'
-    client.pathIds.set(file.path, derivedId)
-    client.getByIdErrors.set(
-      derivedId,
-      Object.assign(new Error('document is missing'), { status: 404 }),
-    )
-    client.subsequentEnumerationError = Object.assign(
-      new Error('temporary enumeration failure'),
-      { status: 503 },
-    )
-    const logger = { info: vi.fn(), error: vi.fn() }
-    const index = new VaultIndex({ paths: [], secretPatterns: [] })
-    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
-
-    const start = await vault.start()
-    const output = (): unknown => ({
-      started: start.isOk(),
-      canWrite: vault.canWrite,
-      note: index.fetch(file.path),
-      errors: logger.error.mock.calls,
-    })
-
-    expect(output()).toEqual({
-      started: true,
-      canWrite: true,
-      note: {
-        id: file.path,
-        path: file.path,
-        title: 'Unavailable',
-        url: 'obsidian://open?file=Journal%2FUnavailable.md',
-        text: 'The existence recheck is temporarily unavailable.',
-        snippetSource: 'The existence recheck is temporarily unavailable.',
-        tags: [],
-      },
-      errors: [['mcp_index_initial_id_check_failed', { kind: 'error' }]],
-    })
-  })
-
   it('continues startup when an enumerated note cannot be re-fetched', async () => {
     const unavailableFile: VaultFile = {
+      _id: 'f%3Aderived-unavailable',
       path: 'Journal/Unavailable.md',
       type: 'plain',
       data: ['This note cannot be re-fetched.'],
     }
     const temporarilyUnavailableFile: VaultFile = {
+      _id: 'f%3Aderived-temporary',
       path: 'Journal/TemporarilyUnavailable.md',
       type: 'plain',
       data: ['This note has a temporary read failure.'],
@@ -415,7 +372,6 @@ describe('LiveVaultIndex', () => {
       temporarilyUnavailableId,
       Object.assign(new Error('temporary read failure'), { status: 503 }),
     )
-    client.subsequentFiles = [temporarilyUnavailableFile, availableFile]
     client.enumerationDelayMs = 25
     const logger = {
       info: vi.fn(),

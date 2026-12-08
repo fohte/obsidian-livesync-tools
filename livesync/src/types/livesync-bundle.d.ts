@@ -91,6 +91,7 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
     enumerateAllNormalDocs(opt: { metaOnly: boolean }): AsyncIterable<
       | false
       | {
+          _id: string
           path: string
           data: string[]
           deleted?: boolean

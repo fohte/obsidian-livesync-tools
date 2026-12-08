@@ -61,6 +61,7 @@ export interface LiveVaultClient {
   }): AsyncIterable<
     | false
     | {
+        readonly _id: string
         readonly path: string
         readonly data: string[]
         readonly type?: string
@@ -148,13 +149,24 @@ export class LiveVaultIndex {
     this.lastSequence = sequence
     this.watchChanges(sequence)
     phase.kind = 'document_enumeration'
-    const initialRefreshes: Promise<string | undefined>[] = []
-    const missingStartupPaths: string[] = []
+    const initialRefreshes: Promise<{
+      readonly derivedId: string
+      readonly enumeratedId: string
+      readonly outcome: RefreshOutcome | 'error'
+    }>[] = []
+    let mismatchCount = 0
     const collectInitialRefreshes = async (): Promise<void> => {
-      const missingPaths = (await Promise.all(initialRefreshes)).filter(
-        (path): path is string => path !== undefined,
-      )
-      missingStartupPaths.push(...missingPaths)
+      const refreshes = await Promise.all(initialRefreshes)
+      for (const refresh of refreshes) {
+        if (refresh.outcome !== 'missing') continue
+        if (refresh.enumeratedId !== refresh.derivedId) {
+          mismatchCount += 1
+        } else {
+          this.logger.error('mcp_index_initial_refresh_failed', {
+            kind: 'not_found',
+          })
+        }
+      }
       initialRefreshes.length = 0
     }
     for await (const file of this.dfm.enumerateAllNormalDocs({
@@ -185,14 +197,24 @@ export class LiveVaultIndex {
           this.refreshDuringStartup(id, {
             path,
             data: file.data,
-          }),
+          }).then((outcome) => ({
+            derivedId: id,
+            enumeratedId: file._id,
+            outcome,
+          })),
         )
         if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE)
           await collectInitialRefreshes()
       }
     }
     await collectInitialRefreshes()
-    await this.checkStartupDocumentIds(missingStartupPaths)
+    if (mismatchCount > 0) {
+      this.writeSafe = false
+      this.logger.error('mcp_livesync_settings_mismatch', {
+        kind: 'document_id_mismatch',
+        count: mismatchCount,
+      })
+    }
     phase.kind = 'document_indexing'
     this.loading = false
     const pending = [...this.pendingIds]
@@ -306,17 +328,18 @@ export class LiveVaultIndex {
   private async refreshDuringStartup(
     id: string,
     fallback?: { readonly path: string; readonly data: readonly string[] },
-  ): Promise<string | undefined> {
+  ): Promise<RefreshOutcome | 'error'> {
     const result = await ResultAsync.fromPromise(
       this.refresh(id),
       toError,
     ).andThen((refreshResult) => refreshResult)
     return result.match(
       (outcome) => {
-        if (fallback === undefined || outcome !== 'missing') return undefined
-        this.pathsById.set(id, fallback.path)
-        this.index.upsert(fallback.path, fallback.data.join(''))
-        return fallback.path
+        if (fallback !== undefined && outcome === 'missing') {
+          this.pathsById.set(id, fallback.path)
+          this.index.upsert(fallback.path, fallback.data.join(''))
+        }
+        return outcome
       },
       (error) => {
         this.logger.error('mcp_index_initial_refresh_failed', {
@@ -326,68 +349,7 @@ export class LiveVaultIndex {
           this.pathsById.set(id, fallback.path)
           this.index.upsert(fallback.path, fallback.data.join(''))
         }
-        return undefined
-      },
-    )
-  }
-
-  private async checkStartupDocumentIds(
-    missingStartupPaths: readonly string[],
-  ): Promise<void> {
-    if (missingStartupPaths.length === 0) return
-
-    const pathsToCheck = new Set(missingStartupPaths)
-    const existingPaths = new Set<string>()
-    const result = await ResultAsync.fromPromise(
-      (async () => {
-        for await (const file of this.dfm.enumerateAllNormalDocs({
-          metaOnly: true,
-        })) {
-          if (
-            file !== false &&
-            file.deleted !== true &&
-            file.type === 'plain' &&
-            pathsToCheck.has(file.path)
-          ) {
-            existingPaths.add(file.path)
-            pathsToCheck.delete(file.path)
-            if (pathsToCheck.size === 0) break
-          }
-        }
-      })(),
-      toError,
-    )
-
-    result.match(
-      () => {
-        let mismatchCount = 0
-        for (const path of missingStartupPaths) {
-          if (existingPaths.has(path)) {
-            mismatchCount += 1
-          } else {
-            this.logger.error('mcp_index_initial_refresh_failed', {
-              kind: 'not_found',
-            })
-          }
-        }
-        if (mismatchCount === 0) return
-        this.writeSafe = false
-        this.logger.error('mcp_livesync_settings_mismatch', {
-          kind: 'document_id_mismatch',
-          count: mismatchCount,
-        })
-      },
-      (error) => {
-        if (existingPaths.size > 0) {
-          this.writeSafe = false
-          this.logger.error('mcp_livesync_settings_mismatch', {
-            kind: 'document_id_mismatch',
-            count: existingPaths.size,
-          })
-        }
-        this.logger.error('mcp_index_initial_id_check_failed', {
-          kind: classifyErrorKind(error),
-        })
+        return 'error'
       },
     )
   }
