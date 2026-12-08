@@ -148,8 +148,15 @@ export class LiveVaultIndex {
     this.lastSequence = sequence
     this.watchChanges(sequence)
     phase.kind = 'document_enumeration'
-    const initialRefreshes: Promise<void>[] = []
-    const missingStartupPaths = new Map<string, string>()
+    const initialRefreshes: Promise<string | undefined>[] = []
+    const missingStartupPaths: string[] = []
+    const collectInitialRefreshes = async (): Promise<void> => {
+      const missingPaths = (await Promise.all(initialRefreshes)).filter(
+        (path): path is string => path !== undefined,
+      )
+      missingStartupPaths.push(...missingPaths)
+      initialRefreshes.length = 0
+    }
     for await (const file of this.dfm.enumerateAllNormalDocs({
       metaOnly: false,
     })) {
@@ -175,22 +182,16 @@ export class LiveVaultIndex {
       this.pathsById.set(id, path)
       if (isMarkdownPath(path)) {
         initialRefreshes.push(
-          this.refreshDuringStartup(
-            id,
-            {
-              path,
-              data: file.data,
-            },
-            missingStartupPaths,
-          ),
+          this.refreshDuringStartup(id, {
+            path,
+            data: file.data,
+          }),
         )
-        if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE) {
-          await Promise.all(initialRefreshes)
-          initialRefreshes.length = 0
-        }
+        if (initialRefreshes.length === INITIAL_REFRESH_BATCH_SIZE)
+          await collectInitialRefreshes()
       }
     }
-    await Promise.all(initialRefreshes)
+    await collectInitialRefreshes()
     await this.checkStartupDocumentIds(missingStartupPaths)
     phase.kind = 'document_indexing'
     this.loading = false
@@ -305,18 +306,17 @@ export class LiveVaultIndex {
   private async refreshDuringStartup(
     id: string,
     fallback?: { readonly path: string; readonly data: readonly string[] },
-    missingStartupPaths?: Map<string, string>,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const result = await ResultAsync.fromPromise(
       this.refresh(id),
       toError,
     ).andThen((refreshResult) => refreshResult)
-    result.match(
+    return result.match(
       (outcome) => {
-        if (fallback === undefined || outcome !== 'missing') return
-        missingStartupPaths?.set(id, fallback.path)
+        if (fallback === undefined || outcome !== 'missing') return undefined
         this.pathsById.set(id, fallback.path)
         this.index.upsert(fallback.path, fallback.data.join(''))
+        return fallback.path
       },
       (error) => {
         this.logger.error('mcp_index_initial_refresh_failed', {
@@ -326,16 +326,17 @@ export class LiveVaultIndex {
           this.pathsById.set(id, fallback.path)
           this.index.upsert(fallback.path, fallback.data.join(''))
         }
+        return undefined
       },
     )
   }
 
   private async checkStartupDocumentIds(
-    missingStartupPaths: ReadonlyMap<string, string>,
+    missingStartupPaths: readonly string[],
   ): Promise<void> {
-    if (missingStartupPaths.size === 0) return
+    if (missingStartupPaths.length === 0) return
 
-    const pathsToCheck = new Set(missingStartupPaths.values())
+    const pathsToCheck = new Set(missingStartupPaths)
     const existingPaths = new Set<string>()
     const result = await ResultAsync.fromPromise(
       (async () => {
@@ -360,7 +361,7 @@ export class LiveVaultIndex {
     result.match(
       () => {
         let mismatchCount = 0
-        for (const path of missingStartupPaths.values()) {
+        for (const path of missingStartupPaths) {
           if (existingPaths.has(path)) {
             mismatchCount += 1
           } else {
@@ -377,6 +378,13 @@ export class LiveVaultIndex {
         })
       },
       (error) => {
+        if (existingPaths.size > 0) {
+          this.writeSafe = false
+          this.logger.error('mcp_livesync_settings_mismatch', {
+            kind: 'document_id_mismatch',
+            count: existingPaths.size,
+          })
+        }
         this.logger.error('mcp_index_initial_id_check_failed', {
           kind: classifyErrorKind(error),
         })

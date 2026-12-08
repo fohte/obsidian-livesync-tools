@@ -69,6 +69,7 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly path2idErrors = new Map<string, Error>()
   readonly getByIdErrors = new Map<string, Error>()
   subsequentFiles: (false | VaultFile)[] | undefined
+  subsequentEnumerationError: Error | undefined
   private enumerationCount = 0
   enumerationDelayMs = 0
   enumerationPause: (() => Promise<void>) | undefined
@@ -113,10 +114,12 @@ class FakeLivesyncClient implements LiveVaultClient {
   }
 
   async *enumerateAllNormalDocs(): AsyncIterable<false | VaultFile> {
-    const files =
-      this.enumerationCount++ === 0
-        ? this.initialFiles
-        : (this.subsequentFiles ?? this.initialFiles)
+    const initialEnumeration = this.enumerationCount++ === 0
+    if (!initialEnumeration && this.subsequentEnumerationError !== undefined)
+      throw this.subsequentEnumerationError
+    const files = initialEnumeration
+      ? this.initialFiles
+      : (this.subsequentFiles ?? this.initialFiles)
     for (const file of files) {
       yield file === false ? false : { ...file, _rev: file._rev ?? '1-test' }
       if (this.enumerationDelayMs > 0) {
@@ -326,6 +329,52 @@ describe('LiveVaultIndex', () => {
         tags: [],
       },
       errors: [['mcp_index_initial_refresh_failed', { kind: 'not_found' }]],
+    })
+  })
+
+  it('keeps writes enabled when the startup existence recheck fails temporarily', async () => {
+    const file: VaultFile = {
+      path: 'Journal/Unavailable.md',
+      type: 'plain',
+      data: ['The existence recheck is temporarily unavailable.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [file])
+    const derivedId = 'f%3Aunavailable-note'
+    client.pathIds.set(file.path, derivedId)
+    client.getByIdErrors.set(
+      derivedId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    client.subsequentEnumerationError = Object.assign(
+      new Error('temporary enumeration failure'),
+      { status: 503 },
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      note: index.fetch(file.path),
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      note: {
+        id: file.path,
+        path: file.path,
+        title: 'Unavailable',
+        url: 'obsidian://open?file=Journal%2FUnavailable.md',
+        text: 'The existence recheck is temporarily unavailable.',
+        snippetSource: 'The existence recheck is temporarily unavailable.',
+        tags: [],
+      },
+      errors: [['mcp_index_initial_id_check_failed', { kind: 'error' }]],
     })
   })
 
