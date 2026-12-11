@@ -1,6 +1,14 @@
 # syntax=docker/dockerfile:1
 
+<<<<<<< before updating
 FROM node:26.8.2-alpine AS base
+||||||| last update
+# Keep the Node.js version in sync with .mise.toml.
+FROM node:24.20.0-slim AS base
+=======
+# Keep the Node.js version in sync with .mise.toml.
+FROM node:24.21.0-slim AS base
+>>>>>>> after updating
 WORKDIR /app
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
