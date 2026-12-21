@@ -9,7 +9,11 @@ permissions:
 
 jobs:
   test:
+    # The commit that adds bootstrap.yml has no lockfiles yet; the Bootstrap
+    # workflow commits them, and that push runs these jobs instead.
+    if: "!contains(github.event.head_commit.added, '.github/workflows/bootstrap.yml')"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
@@ -42,7 +46,7 @@ jobs:
 
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.11
+          version: 2026.9.14
 
       # corepack creates the pnpm executable inside mise's node install bin
       # directory; reshim so the mise shims dir (which is on PATH) picks it up.
@@ -52,7 +56,9 @@ jobs:
 
       - name: Get pnpm store directory
         id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+        run: |
+          store_path=$(pnpm store path)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Cache pnpm store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -76,11 +82,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: lefthook run pre-commit --all-files
 
-      # Formatters configured with `stage_fixed: true` run `git add` after formatting,
-      # which stages the changes.
-      # commit-action uses `git ls-files --modified` which only detects unstaged changes.
-      # https://github.com/suzuki-shunsuke/commit-action/blob/87b297f0ce551411b43d1880f4fb3cbc60381055/action.yaml#L57
-      # We need to unstage the changes so commit-action can detect them.
+      # commit-action lists only unstaged files (`git ls-files --modified --others`),
+      # so unstage everything earlier steps staged, including new files.
+      # https://github.com/suzuki-shunsuke/commit-action/blob/06e3b49d4706498d325d29bd85adc82ecf2f5d8f/src/run.ts#L186-L188
       - name: Unstage changes for commit-action
         run: git restore --staged .
 
@@ -96,9 +100,146 @@ jobs:
         if: steps.lefthook.outcome == 'failure'
         run: exit 1
 
+<<<<<<< before updating
+||||||| last update
+  # Build the unit-test matrix at runtime: branch protection pins the fixed-name
+  # `unit-test` gate below, so the per-package legs are enumerated here instead.
+  setup:
+    runs-on: ubuntu-slim
+    outputs:
+      packages: ${{ steps.set-packages.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed files
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        id: changed
+        with:
+          json: true
+          # Emit valid JSON; the default escapes quotes and breaks jq parsing.
+          escape_json: false
+
+      - name: Build package matrix
+        id: set-packages
+        env:
+          # Changes to these files affect every package, so they trigger the full matrix.
+          GLOBAL_PATHS_REGEX: '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/test\.yml)$'
+          CHANGED_FILES: ${{ steps.changed.outputs.all_changed_files }}
+        run: |
+          # Workspace packages are the directories holding a non-root package.json
+          # that declares a `test` script. Packages without one (e.g. node
+          # subpackages opted out with `tests: false`) would otherwise be picked
+          # up here and then crash `pnpm run test` in unit-test-run.
+          mapfile -t all_pkgs < <(git ls-files '*/package.json' | grep -v node_modules | sed 's#/package.json$##' | sort -u)
+          pkgs=()
+          for dir in "${all_pkgs[@]}"; do
+            if jq -e '.scripts.test' "${dir}/package.json" >/dev/null 2>&1; then
+              pkgs+=("${dir}")
+            fi
+          done
+
+          if echo "$CHANGED_FILES" | jq -r '.[]' | grep -qE "$GLOBAL_PATHS_REGEX"; then
+            selected=("${pkgs[@]}")
+          else
+            selected=()
+            for dir in "${pkgs[@]}"; do
+              if echo "$CHANGED_FILES" | jq -e --arg d "${dir}/" 'any(.[]; startswith($d))' >/dev/null; then
+                selected+=("$dir")
+              fi
+            done
+          fi
+
+          if [ ${#selected[@]} -eq 0 ]; then
+            packages='[]'
+          else
+            packages=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -sc .)
+          fi
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "Selected packages: $packages"
+
+=======
+  # Build the unit-test matrix at runtime: branch protection pins the fixed-name
+  # `unit-test` gate below, so the per-package legs are enumerated here instead.
+  setup:
+    if: "!contains(github.event.head_commit.added, '.github/workflows/bootstrap.yml')"
+    runs-on: ubuntu-slim
+    timeout-minutes: 30
+    outputs:
+      packages: ${{ steps.set-packages.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Without a base, changed-files compares a new branch against HEAD^ only,
+      # so changes from its earlier commits go undetected.
+      - name: Find where this branch left the default branch
+        id: branch-base
+        if: github.ref_name != github.event.repository.default_branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          sha=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Detect changed files
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        id: changed
+        with:
+          base_sha: ${{ steps.branch-base.outputs.sha }}
+          json: true
+          # Emit valid JSON; the default escapes quotes and breaks jq parsing.
+          escape_json: false
+
+      - name: Build package matrix
+        id: set-packages
+        env:
+          # Changes to these files affect every package, so they trigger the full matrix.
+          GLOBAL_PATHS_REGEX: '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/test\.yml)$'
+          CHANGED_FILES: ${{ steps.changed.outputs.all_modified_files }}
+        run: |
+          # Workspace packages are the directories holding a non-root package.json
+          # that declares a `test` script. Packages without one (e.g. node
+          # subpackages opted out with `tests: false`) would otherwise be picked
+          # up here and then crash `pnpm run test` in unit-test-run.
+          mapfile -t all_pkgs < <(git ls-files '*/package.json' | grep -v node_modules | sed 's#/package.json$##' | sort -u)
+          pkgs=()
+          for dir in "${all_pkgs[@]}"; do
+            if jq -e '.scripts.test' "${dir}/package.json" >/dev/null 2>&1; then
+              pkgs+=("${dir}")
+            fi
+          done
+
+          if echo "$CHANGED_FILES" | jq -r '.[]' | grep -qE "$GLOBAL_PATHS_REGEX"; then
+            selected=("${pkgs[@]}")
+          else
+            selected=()
+            for dir in "${pkgs[@]}"; do
+              if echo "$CHANGED_FILES" | jq -e --arg d "${dir}/" 'any(.[]; startswith($d))' >/dev/null; then
+                selected+=("$dir")
+              fi
+            done
+          fi
+
+          if [ ${#selected[@]} -eq 0 ]; then
+            packages='[]'
+          else
+            packages=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -sc .)
+          fi
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "Selected packages: $packages"
+
+>>>>>>> after updating
   unit-test-run:
     runs-on: ubuntu-latest
+<<<<<<< before updating
 
+||||||| last update
+=======
+    timeout-minutes: 30
+>>>>>>> after updating
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +247,7 @@ jobs:
 
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.11
+          version: 2026.9.14
 
       # corepack creates the pnpm executable inside mise's node install bin
       # directory; reshim so the mise shims dir (which is on PATH) picks it up.
@@ -116,7 +257,9 @@ jobs:
 
       - name: Get pnpm store directory
         id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+        run: |
+          store_path=$(pnpm store path)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Cache pnpm store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -126,7 +269,17 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: ${{ runner.os }}-pnpm-store-
 
+<<<<<<< before updating
       - run: pnpm install --frozen-lockfile
+||||||| last update
+      # Install only the matrix package and its workspace dependencies, not the
+      # whole workspace, so each parallel leg skips unrelated packages' installs.
+      - run: pnpm install --filter ./${{ matrix.package }}... --frozen-lockfile
+=======
+      # Install only the matrix package and its workspace dependencies, not the
+      # whole workspace, so each parallel leg skips unrelated packages' installs.
+      - run: pnpm install --filter "{./${{ matrix.package }}}..." --frozen-lockfile
+>>>>>>> after updating
 
       - name: Run tests
         run: pnpm run test
@@ -138,6 +291,7 @@ jobs:
   # this gate (skip == success) folds its result into unit-test.
   unit-test:
     runs-on: ubuntu-slim
+    timeout-minutes: 30
     needs:
       - unit-test-run
       - knip
@@ -146,14 +300,16 @@ jobs:
       - run: exit 1
 
   knip:
+    if: "!contains(github.event.head_commit.added, '.github/workflows/bootstrap.yml')"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.11
+          version: 2026.9.14
 
       # corepack creates the pnpm executable inside mise's node install bin
       # directory; reshim so the mise shims dir (which is on PATH) picks it up.
@@ -163,7 +319,9 @@ jobs:
 
       - name: Get pnpm store directory
         id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+        run: |
+          store_path=$(pnpm store path)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Cache pnpm store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -177,3 +335,6 @@ jobs:
 
       - name: Run knip
         run: pnpm exec knip
+
+      - name: Run knip in production mode
+        run: pnpm exec knip --production
