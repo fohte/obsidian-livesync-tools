@@ -185,7 +185,7 @@ Every write waits for a successful before snapshot before changing CouchDB. A be
 
 ## Development
 
-The project uses Node.js 26 and pnpm 12.7.0. Clone the repository with its submodules, then install dependencies, build, and run the tests:
+The project uses Node.js 26 and pnpm 12.4.1. Clone the repository with its submodules, then install dependencies, build, and run the tests:
 
 ```sh
 git clone --recurse-submodules https://github.com/fohte/obsidian-livesync-tools.git
