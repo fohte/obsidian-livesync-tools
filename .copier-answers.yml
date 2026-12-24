@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier
-_commit: v0.11.17
+_commit: v0.11.18
 _src_path: https://github.com/fohte/generic-boilerplate
 description: '@fohte''s personal backup and read-only MCP server for Obsidian vaults
     synced with Self-hosted LiveSync'
