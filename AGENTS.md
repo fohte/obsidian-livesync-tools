@@ -34,16 +34,9 @@ function parseConfig(raw: string): Result<Config, ConfigError> {
 }
 ```
 
-Use `ResultAsync.fromPromise()` or `Result.fromThrowable()` to interop with a throwing API without a local try/catch. If the throw-based contract genuinely can't be wrapped that way, define a package-local base error and subclass it for the boundary:
+Use `ResultAsync.fromPromise()` or `Result.fromThrowable()` to interop with a throwing API without a local try/catch. If the throw-based contract genuinely can't be wrapped that way, subclass the shared `BoundaryError` defined in `livesync/src/errors.ts` (import it from `#errors` inside `livesync`, from `livesync/errors` in other packages):
 
 ```ts
-abstract class BoundaryError extends Error {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause })
-    this.name = new.target.name
-  }
-}
-
 class DataSourceBoundaryError extends BoundaryError {}
 ```
 
