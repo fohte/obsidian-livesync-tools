@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { NoteEdit } from '#write-service'
+import type { NoteEdit } from '#note-edits'
 import { createWriter, MemoryBackend } from '#write-service.test-utils'
 
 const applyNoteEdits = async (content: string, edits: readonly NoteEdit[]) => {

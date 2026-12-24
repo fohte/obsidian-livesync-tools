@@ -7,7 +7,6 @@ import {
   type ChangesFeed,
   type LiveVaultClient,
   LiveVaultIndex,
-  type VaultChange,
 } from '#live-vault'
 import { VaultIndex } from '#vault-index'
 
@@ -15,6 +14,13 @@ vi.mock('livesync', () => ({
   createLivesyncClient: () => undefined,
   waitForLivesyncReady: (ready: Promise<void>) => ready,
 }))
+
+type VaultChange = ChangesFeed['on'] extends {
+  (event: 'change', listener: (change: infer Change) => void): unknown
+  (event: 'error', listener: (error: Error) => void): unknown
+}
+  ? Change
+  : never
 
 type VaultFile = {
   readonly _id?: string

@@ -14,19 +14,18 @@ import { applyEdits, type NoteEdit } from '#note-edits'
 import type { VaultIndex } from '#vault-index'
 import { noteWriteError, NoteWriterError } from '#write-errors'
 
-export type { NoteEdit } from '#note-edits'
 export type { NoteWriteErrorCode } from '#write-errors'
 export { NoteWriterError } from '#write-errors'
 
 const SNAPSHOT_TIMEOUT_MS = 120_000
 
-export interface VaultRead {
+interface VaultRead {
   readonly content: Buffer | undefined
   readonly rev: string | undefined
   readonly ctime?: number
 }
 
-export interface VaultWriteBackend {
+interface VaultWriteBackend {
   read(path: string): Promise<NeverthrowResult<VaultRead, Error>>
   put(
     path: string,

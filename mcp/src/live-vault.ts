@@ -16,7 +16,7 @@ import { classifyErrorKind, SafeLogger } from '#logger'
 import { isMarkdownPath } from '#markdown'
 import { VaultIndex } from '#vault-index'
 
-export interface VaultChange {
+interface VaultChange {
   readonly id: string
   readonly seq: string | number
   readonly doc?: {

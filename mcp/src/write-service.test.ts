@@ -2,16 +2,13 @@ import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { VaultIndex } from '#vault-index'
-import {
-  NoteWriter,
-  NoteWriterError,
-  type VaultWriteBackend,
-} from '#write-service'
+import { NoteWriter, NoteWriterError } from '#write-service'
 import {
   createWriter,
   defaultExclude,
   MemoryBackend,
   snapshotResponse,
+  type VaultWriteBackend,
 } from '#write-service.test-utils'
 
 describe('NoteWriter', () => {
