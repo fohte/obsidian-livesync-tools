@@ -10,7 +10,9 @@ RUN npm install -g corepack@latest && corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY backup/package.json ./backup/package.json
 COPY livesync/package.json ./livesync/package.json
-RUN pnpm install --frozen-lockfile
+# A frozen install needs every workspace manifest, even for excluded packages.
+COPY mcp/package.json ./mcp/package.json
+RUN pnpm install --frozen-lockfile --filter '!mcp'
 
 # Bring in the rest of the sources (incl. vendor/livesync-bridge submodule contents)
 COPY tsconfig.json ./
@@ -19,10 +21,11 @@ COPY backup ./backup
 COPY livesync ./livesync
 COPY vendor ./vendor
 
-RUN pnpm run build
+RUN pnpm run build:vendor && pnpm run build:app
 
-# Trim devDependencies for the runtime image
-RUN pnpm prune --prod
+# Trim devDependencies for the runtime image.
+# With the mcp manifest present, pruning adds its production dependencies.
+RUN rm -r mcp && pnpm prune --prod
 
 FROM node:26.8.2-alpine AS runtime
 WORKDIR /app
