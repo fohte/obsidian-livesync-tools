@@ -23,7 +23,7 @@ COPY vendor ./vendor
 
 RUN pnpm run build:vendor && pnpm run build:app
 
-# Trim devDependencies for the runtime image.
+# Trim devDependencies for the runtime image
 # With the mcp manifest present, pruning adds its production dependencies.
 RUN rm -r mcp && pnpm prune --prod
 
