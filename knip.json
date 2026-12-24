@@ -30,6 +30,12 @@
     "backup": {},
     "livesync": {
       "ignoreDependencies": ["diff-match-patch"]
+    },
+    "mcp": {
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}!",
+        "!src/**/*.test-utils.ts!"
+      ]
     }
   }
 }

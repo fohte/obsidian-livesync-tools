@@ -24,7 +24,7 @@ export interface ApplyBlob {
   read(): Promise<Result<Buffer, ApplyError>>
 }
 
-export type ApplyContent = Buffer | ApplyBlob | undefined
+type ApplyContent = Buffer | ApplyBlob | undefined
 
 export interface ApplyFileChange {
   readonly commit: string

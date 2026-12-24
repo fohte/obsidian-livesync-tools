@@ -12,7 +12,7 @@ import type {
 import { makeCommitMessage } from '#git-backup'
 import type { Logger } from '#logger'
 
-export interface GitBackend {
+interface GitBackend {
   clone(): Promise<Result<void, GitOperationError>>
   beginVaultSync(): Promise<Result<void, GitOperationError>>
   writeFile(file: VaultFile): Promise<Result<void, GitOperationError>>

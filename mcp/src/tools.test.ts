@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createMcpServer } from '#tools'
 import { VaultIndex } from '#vault-index'
-import { NoteWriter, type VaultWriteBackend } from '#write-service'
+import { NoteWriter } from '#write-service'
+import type { VaultWriteBackend } from '#write-service.test-utils'
 
 describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {

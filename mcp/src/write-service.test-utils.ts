@@ -1,21 +1,21 @@
 import type { ExcludeConfig } from 'livesync/config'
-import { err, ok, type Result as NeverthrowResult } from 'neverthrow'
+import { err, ok } from 'neverthrow'
 
 import { VaultIndex } from '#vault-index'
-import {
-  NoteWriter,
-  type VaultRead,
-  type VaultWriteBackend,
-} from '#write-service'
+import { NoteWriter } from '#write-service'
+
+export type VaultWriteBackend = ConstructorParameters<
+  typeof NoteWriter
+>[0]['backend']
 
 export class MemoryBackend implements VaultWriteBackend {
   readonly files = new Map<string, { content: Buffer; rev: string }>()
   writes = 0
 
-  read(path: string): Promise<NeverthrowResult<VaultRead, Error>> {
+  read(path: string): ReturnType<VaultWriteBackend['read']> {
     const file = this.files.get(path)
     return Promise.resolve(
-      ok<VaultRead>({
+      ok({
         content: file?.content,
         rev: file?.rev,
       }),

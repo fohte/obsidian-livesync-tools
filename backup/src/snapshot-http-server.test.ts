@@ -2,10 +2,12 @@ import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { BackupResult } from '#backup'
-import { BackupDaemon, type ChangesMonitor } from '#backup-daemon'
+import { BackupDaemon } from '#backup-daemon'
 import type { SnapshotRequest } from '#git-backup'
 import { SafeLogger } from '#logger'
 import { SnapshotHttpServer } from '#snapshot-http-server'
+
+type ChangesMonitor = ConstructorParameters<typeof BackupDaemon>[0]['monitor']
 
 const logger = new SafeLogger({ write: () => undefined })
 

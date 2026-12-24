@@ -18,7 +18,6 @@ import { type BackupDependencies, type BackupResult, runBackup } from '#backup'
 import {
   BackupDaemon,
   type BackupDaemonDependencies,
-  type ChangesMonitor,
   CouchDbChangesMonitor,
   SnapshotQueueFullError,
 } from '#backup-daemon'
@@ -29,6 +28,8 @@ import {
 } from '#changes-feed'
 import { GitBackup, GitOperationError, type SnapshotRequest } from '#git-backup'
 import { SafeLogger } from '#logger'
+
+type ChangesMonitor = ConstructorParameters<typeof BackupDaemon>[0]['monitor']
 
 const backupResult = {
   fetched: 1,

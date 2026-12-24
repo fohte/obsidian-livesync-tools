@@ -2,11 +2,13 @@ import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
 import { ok, type Result } from 'neverthrow'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { type GitBackend, runBackup, VaultFetchError } from '#backup'
+import { runBackup, VaultFetchError } from '#backup'
 import type { BackupConfig } from '#config'
 import type { CommitOutcome, GitOperationError } from '#git-backup'
 import type { Logger, LogLevel } from '#logger'
 import { SafeLogger } from '#logger'
+
+type GitBackend = ReturnType<Parameters<typeof runBackup>[1]['gitFactory']>
 
 const baseConfig = (): BackupConfig => ({
   couchdb: {

@@ -11,11 +11,11 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import type { ApplyContent, ApplyFileChange } from '#apply'
+import type { ApplyFileChange } from '#apply'
 import { loadApplyChanges } from '#apply-git'
 
 const contentText = async (
-  content: ApplyContent,
+  content: ApplyFileChange['before'],
 ): Promise<string | undefined> => {
   if (content === undefined) return undefined
   if (Buffer.isBuffer(content)) return content.toString()

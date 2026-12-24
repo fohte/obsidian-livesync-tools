@@ -43,7 +43,7 @@ const systemClock: Clock = {
   },
 }
 
-export interface ChangesMonitor {
+interface ChangesMonitor {
   start(onChange: () => void): Promise<void>
   stop(): Promise<void>
 }
