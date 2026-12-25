@@ -16,6 +16,6 @@
     "diff-match-patch": "1.0.5",
     "livesync": "workspace:*",
     "neverthrow": "8.2.0",
-    "simple-git": "3.36.0"
+    "simple-git": "4.0.1"
   }
 }
