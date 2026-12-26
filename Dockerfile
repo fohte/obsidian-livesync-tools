@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.24
 
-FROM node:26.8.2-alpine AS builder
+FROM node:26.15.1-alpine AS builder
 WORKDIR /build
 
 # Node.js images do not bundle corepack, so install it explicitly.
@@ -27,7 +27,7 @@ RUN pnpm run build:vendor && pnpm run build:app
 # With the mcp manifest present, pruning adds its production dependencies.
 RUN rm -r mcp && pnpm prune --prod
 
-FROM node:26.8.2-alpine AS runtime
+FROM node:26.15.1-alpine AS runtime
 WORKDIR /app
 
 # git is required by simple-git
