@@ -19,17 +19,17 @@
     "build": "pnpm run build:vendor && pnpm run build:app && pnpm --filter mcp build"
   },
   "devDependencies": {
-    "@commitlint/cli": "21.2.4",
+    "@commitlint/cli": "21.3.0",
     "@fohte/eslint-config": "0.5.3",
     "@tsconfig/node-lts": "24.0.1",
     "@tsconfig/strictest": "2.0.9",
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.5",
     "@types/pouchdb": "6.4.2",
-    "concurrently": "10.0.7",
+    "concurrently": "10.1.0",
     "esbuild": "0.28.2",
     "eslint": "10.15.0",
-    "fflate": "0.8.3",
-    "octagonal-wheels": "0.1.54",
+    "fflate": "0.8.4",
+    "octagonal-wheels": "0.1.57",
     "pouchdb-adapter-http": "9.0.0",
     "pouchdb-core": "9.0.0",
     "pouchdb-errors": "9.0.0",
@@ -38,11 +38,11 @@
     "pouchdb-merge": "9.0.0",
     "pouchdb-replication": "9.0.0",
     "pouchdb-utils": "9.0.0",
-    "prettier": "3.9.9",
+    "prettier": "3.10.3",
     "transform-pouch": "2.0.0",
     "typescript": "6.0.3",
     "@ninoseki/eslint-plugin-neverthrow": "0.4.0",
     "vitest": "4.1.12",
-    "knip": "6.46.1"
+    "knip": "6.56.2"
   }
 }
