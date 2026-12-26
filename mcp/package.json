@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@fohte/service-kit": "0.1.18",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "express": "5.2.1",
     "livesync": "workspace:*",
     "neverthrow": "8.2.0",
