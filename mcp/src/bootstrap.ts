@@ -5,18 +5,11 @@ import {
 import { Result } from 'neverthrow'
 
 import { SafeLogger } from '#logger'
+import { createMcpObservabilityOptions } from '#observability'
 
 const initResult = Result.fromThrowable(
   () =>
-    initObservabilityIfConfigured(process.env, {
-      sentryOptions: {
-        integrations: (integrations) =>
-          integrations.filter(
-            (integration) => integration.name !== 'RequestData',
-          ),
-        beforeBreadcrumb: () => null,
-      },
-    }),
+    initObservabilityIfConfigured(process.env, createMcpObservabilityOptions()),
   () => undefined,
 )()
 

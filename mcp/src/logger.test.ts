@@ -29,20 +29,35 @@ describe('SafeLogger', () => {
     logger.error('mcp_writes_disabled', { reason: 'settings_mismatch' })
     logger.error('mcp_writes_disabled', { reason: 'snapshot_url_missing' })
 
+    const calls = captureWithFingerprint.mock.calls.map(
+      ([error, fingerprint, context]): readonly [unknown, unknown, unknown] => {
+        const safeError: unknown =
+          error instanceof Error
+            ? { name: error.name, message: error.message }
+            : error
+        const safeFingerprint: unknown = fingerprint
+        const safeContext: unknown = context
+        return [safeError, safeFingerprint, safeContext]
+      },
+    )
     const output = (): unknown => ({
-      sentry: captureWithFingerprint.mock.calls,
+      sentry: calls,
       stderr: stderr.mock.calls,
     })
 
     expect(output()).toStrictEqual({
       sentry: [
         [
-          'mcp_write_backend_failed',
+          {
+            name: 'Error',
+            message: 'mcp_write_backend_failed: networkerror',
+          },
           ['mcp_write_backend_failed', 'networkerror'],
           {
             level: 'error',
             tags: {
               event: 'mcp_write_backend_failed',
+              safe_logger: 'true',
               kind: 'networkerror',
             },
             extras: {
@@ -53,12 +68,16 @@ describe('SafeLogger', () => {
           },
         ],
         [
-          'mcp_document_id_mismatch',
+          {
+            name: 'Error',
+            message: 'mcp_document_id_mismatch',
+          },
           ['mcp_document_id_mismatch', 'unknown'],
           {
             level: 'error',
             tags: {
               event: 'mcp_document_id_mismatch',
+              safe_logger: 'true',
             },
             extras: {
               count: 3,
@@ -66,12 +85,16 @@ describe('SafeLogger', () => {
           },
         ],
         [
-          'mcp_writes_disabled',
+          {
+            name: 'Error',
+            message: 'mcp_writes_disabled: settings_mismatch',
+          },
           ['mcp_writes_disabled', 'settings_mismatch'],
           {
             level: 'error',
             tags: {
               event: 'mcp_writes_disabled',
+              safe_logger: 'true',
               kind: 'settings_mismatch',
             },
             extras: {
@@ -80,12 +103,16 @@ describe('SafeLogger', () => {
           },
         ],
         [
-          'mcp_writes_disabled',
+          {
+            name: 'Error',
+            message: 'mcp_writes_disabled: snapshot_url_missing',
+          },
           ['mcp_writes_disabled', 'snapshot_url_missing'],
           {
             level: 'error',
             tags: {
               event: 'mcp_writes_disabled',
+              safe_logger: 'true',
               kind: 'snapshot_url_missing',
             },
             extras: {

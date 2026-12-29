@@ -11,14 +11,19 @@ export class SafeLogger {
   ): void {
     console.error(JSON.stringify({ event, level: 'error', ...fields }))
     const kind = fields['kind'] ?? fields['reason']
-    captureWithFingerprint(event, [event, String(kind ?? 'unknown')], {
-      level: 'error',
-      tags: {
-        event,
-        ...(kind !== undefined ? { kind } : {}),
+    captureWithFingerprint(
+      new Error(kind === undefined ? event : `${event}: ${String(kind)}`),
+      [event, String(kind ?? 'unknown')],
+      {
+        level: 'error',
+        tags: {
+          event,
+          safe_logger: 'true',
+          ...(kind !== undefined ? { kind } : {}),
+        },
+        extras: fields,
       },
-      extras: fields,
-    })
+    )
   }
 }
 

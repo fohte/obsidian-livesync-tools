@@ -19,7 +19,18 @@ describe('observability bootstrap', () => {
     const options = initObservabilityIfConfigured.mock.calls[0]?.[1]
     const integrations = options?.sentryOptions?.integrations
     const beforeBreadcrumb = options?.sentryOptions?.beforeBreadcrumb
-    const defaultIntegrations = [{ name: 'RequestData' }, { name: 'Http' }]
+    const defaultIntegrations = [
+      { name: 'RequestData' },
+      { name: 'ContextLines' },
+      { name: 'LocalVariablesAsync' },
+      { name: 'NodeSystemError' },
+      { name: 'ConversationId' },
+      { name: 'Context' },
+      { name: 'ChildProcess' },
+      { name: 'ProcessSession' },
+      { name: 'Modules' },
+      { name: 'Http' },
+    ]
 
     const output = (): unknown => ({
       integrations:

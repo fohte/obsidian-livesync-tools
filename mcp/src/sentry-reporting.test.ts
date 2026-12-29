@@ -1,0 +1,599 @@
+import type { ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { Socket } from 'node:net'
+import { resolve } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+interface SentryRequest {
+  readonly method: string
+  readonly url: string
+  readonly body: string
+}
+
+const startSentryReceiver = async (respond = true) => {
+  const requests: SentryRequest[] = []
+  const sockets = new Set<Socket>()
+  let requestCount = 0
+  const server = createServer((request, response) => {
+    requestCount += 1
+    const chunks: Uint8Array[] = []
+    request.on('data', (chunk: Uint8Array) => {
+      chunks.push(chunk)
+    })
+    request.on('end', () => {
+      requests.push({
+        method: request.method ?? '',
+        url: request.url ?? '',
+        body: Buffer.concat(chunks).toString(),
+      })
+      if (respond) response.writeHead(200).end()
+    })
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.once('close', () => {
+      sockets.delete(socket)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const address = server.address()
+  if (address === null || typeof address === 'string') {
+    throw new Error('Sentry receiver did not bind to a TCP port')
+  }
+  const port = address.port
+
+  return {
+    requests,
+    requestCount: (): number => requestCount,
+    dsn: 'http://public@127.0.0.1:' + port.toString() + '/42',
+    close: async (): Promise<void> => {
+      const closePromise = new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error)
+          } else {
+            resolve()
+          }
+        })
+      })
+      for (const socket of sockets) socket.destroy()
+      await closePromise
+    },
+  }
+}
+
+const waitForChild = (
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<number | null> =>
+  new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(
+        new Error(
+          'Child process did not exit within ' + timeoutMs.toString() + ' ms',
+        ),
+      )
+    }, timeoutMs)
+    child.once('error', (error) => {
+      clearTimeout(timeout)
+      reject(error)
+    })
+    child.once('close', (code) => {
+      clearTimeout(timeout)
+      resolve(code)
+    })
+  })
+
+const runChild = async (
+  script: string,
+  dsn: string | undefined,
+  timeoutMs = 10_000,
+): Promise<number | null> => {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '--eval', script],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...(process.env['PATH'] !== undefined
+          ? { PATH: process.env['PATH'] }
+          : {}),
+        ...(dsn !== undefined ? { SENTRY_DSN: dsn } : {}),
+        SENTRY_ENVIRONMENT: 'test',
+      },
+      stdio: 'ignore',
+    },
+  )
+  return waitForChild(child, timeoutMs)
+}
+
+const workspaceRoot = resolve(process.cwd(), '..')
+
+const normalizeString = (value: string): string =>
+  value
+    .replaceAll(workspaceRoot, '<workspace>')
+    .replace(
+      /sentry_client=sentry\.javascript\.node%2F[^&]+/,
+      'sentry_client=sentry.javascript.node%2F<version>',
+    )
+
+const normalizeJson = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(normalizeJson)
+  if (typeof value === 'string') return normalizeString(value)
+  if (value === null || typeof value !== 'object') return value
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, nested]) => [
+      key,
+      [
+        'event_id',
+        'sent_at',
+        'timestamp',
+        'server_name',
+        'version',
+        'trace_id',
+        'span_id',
+        'lineno',
+        'colno',
+      ].includes(key)
+        ? `<${key}>`
+        : normalizeJson(nested),
+    ]),
+  )
+}
+
+const parseEnvelope = (body: string): unknown[] =>
+  body
+    .trimEnd()
+    .split('\n')
+    .map((line): unknown => JSON.parse(line) as unknown)
+
+const capturedOutput = (
+  exitCode: number | null,
+  requests: ReadonlyArray<SentryRequest>,
+): unknown => ({
+  exitCode,
+  requests: requests.map(({ method, url, body }) => ({
+    method,
+    url: normalizeString(url),
+    envelope: parseEnvelope(body).map(normalizeJson),
+  })),
+})
+
+const envelopeUrl =
+  '/api/42/envelope/?sentry_version=7&sentry_key=public&sentry_client=sentry.javascript.node%2F<version>'
+
+const sentrySdk = {
+  integrations: [
+    'InboundFilters',
+    'FunctionToString',
+    'LinkedErrors',
+    'Console',
+    'OnUncaughtException',
+    'OnUnhandledRejection',
+    'Http',
+    'NodeFetch',
+  ],
+  name: 'sentry.javascript.node',
+  packages: [{ name: 'npm:@sentry/node', version: '<version>' }],
+  version: '<version>',
+}
+
+const envelopeHeader = {
+  event_id: '<event_id>',
+  sent_at: '<sent_at>',
+  sdk: { name: 'sentry.javascript.node', version: '<version>' },
+  trace: {
+    environment: 'test',
+    public_key: 'public',
+    trace_id: '<trace_id>',
+  },
+}
+
+const eventContext = {
+  runtime: { name: 'node', version: '<version>' },
+  trace: { trace_id: '<trace_id>', span_id: '<span_id>' },
+}
+
+const evalFrame = {
+  filename: '<workspace>/mcp/[eval1]',
+  function: '?',
+  in_app: true,
+  lineno: '<lineno>',
+  colno: '<colno>',
+  module: '[eval1]',
+}
+
+const sentryRequest = (envelope: unknown[]): unknown => ({
+  method: 'POST',
+  url: envelopeUrl,
+  envelope,
+})
+
+const clientReportEnvelope = [
+  {},
+  { type: 'client_report' },
+  {
+    timestamp: '<timestamp>',
+    discarded_events: [
+      { reason: 'no_parent_span', category: 'span', quantity: 1 },
+    ],
+  },
+]
+
+const expectedUncaughtEvent = (rejection: boolean): unknown => ({
+  contexts: eventContext,
+  environment: 'test',
+  event_id: '<event_id>',
+  exception: {
+    values: [
+      {
+        mechanism: {
+          exception_id: 1,
+          handled: false,
+          parent_id: 0,
+          source: 'cause',
+          type: rejection
+            ? 'auto.node.onunhandledrejection'
+            : 'auto.node.onuncaughtexception',
+        },
+        stacktrace: { frames: [evalFrame] },
+        type: 'Error',
+      },
+      {
+        mechanism: {
+          exception_id: 0,
+          handled: true,
+          type: 'generic',
+        },
+        stacktrace: { frames: [evalFrame] },
+        type: 'Error',
+      },
+    ],
+  },
+  ...(rejection ? { extra: { unhandledPromiseRejection: true } } : {}),
+  level: rejection ? 'error' : 'fatal',
+  platform: 'node',
+  sdk: sentrySdk,
+  server_name: '<server_name>',
+  timestamp: '<timestamp>',
+})
+
+const expectedUnhandledOutput = (rejection: boolean): unknown => ({
+  exitCode: rejection ? 0 : 1,
+  requests: [
+    sentryRequest([
+      envelopeHeader,
+      { type: 'event' },
+      expectedUncaughtEvent(rejection),
+    ]),
+  ],
+})
+
+describe('Sentry reporting', () => {
+  it('keeps SafeLogger usable without a Sentry DSN', async () => {
+    const script = `
+      await import('./src/bootstrap.ts')
+      const { SafeLogger } = await import('./src/logger.ts')
+      new SafeLogger().error('mcp_config_invalid', { kind: 'config' })
+    `
+    const exitCode = await runChild(script, undefined)
+
+    const output = (): unknown => ({ exitCode })
+    expect(output()).toStrictEqual({ exitCode: 0 })
+  })
+
+  it('keeps SafeLogger usable when Sentry initialization fails', async () => {
+    const script = `
+      await import('./src/bootstrap.ts')
+      const { SafeLogger } = await import('./src/logger.ts')
+      new SafeLogger().error('mcp_config_invalid', { kind: 'config' })
+    `
+    const exitCode = await runChild(script, 'invalid-sentry-dsn')
+
+    const output = (): unknown => ({ exitCode })
+    expect(output()).toStrictEqual({ exitCode: 0 })
+  })
+
+  it('sends only safe SafeLogger data from an incoming request', async () => {
+    const receiver = await startSentryReceiver()
+    try {
+      const script = `
+        const { shutdownObservability } = await import('./src/bootstrap.ts')
+        const { SafeLogger } = await import('./src/logger.ts')
+        const express = (await import('express')).default
+        const app = express()
+        app.use(express.json())
+        app.post('/fictional-note-path', (_request, response) => {
+          new SafeLogger().error('mcp_write_backend_failed', { kind: 'snapshot' })
+          response.end('ok')
+        })
+        const server = app.listen(0, '127.0.0.1', async () => {
+          const address = server.address()
+          await fetch('http://127.0.0.1:' + address.port + '/fictional-note-path?query=fictional-search-term', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'fictional-note-content' }),
+          })
+          await shutdownObservability()
+          server.close()
+          process.exit(0)
+        })
+      `
+      const exitCode = await runChild(script, receiver.dsn)
+
+      const output = (): unknown => capturedOutput(exitCode, receiver.requests)
+      expect(output()).toStrictEqual({
+        exitCode: 0,
+        requests: [
+          sentryRequest([
+            envelopeHeader,
+            { type: 'event' },
+            {
+              contexts: eventContext,
+              environment: 'test',
+              event_id: '<event_id>',
+              exception: {
+                values: [
+                  {
+                    mechanism: { handled: true, type: 'generic' },
+                    stacktrace: {
+                      frames: [
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/index.js',
+                          function: 'next',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router:index',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/index.js',
+                          function: 'processParams',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router:index',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/index.js',
+                          function: '?',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router:index',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/lib/layer.js',
+                          function: 'Layer.handleRequest',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router.lib:layer',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/index.js',
+                          function: 'handle',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router:index',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/lib/route.js',
+                          function: 'Route.dispatch',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router.lib:route',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/lib/route.js',
+                          function: 'next',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router.lib:route',
+                        },
+                        {
+                          filename:
+                            '<workspace>/node_modules/.pnpm/router@2.3.0_supports-color@11.0.0/node_modules/router/lib/layer.js',
+                          function: 'Layer.handleRequest',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'router.lib:layer',
+                        },
+                        evalFrame,
+                        {
+                          filename: '<workspace>/mcp/src/logger.ts',
+                          function: 'SafeLogger.error',
+                          in_app: true,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'src:logger.ts',
+                        },
+                      ],
+                    },
+                    type: 'Error',
+                    value: 'mcp_write_backend_failed: snapshot',
+                  },
+                ],
+              },
+              extra: { kind: 'snapshot' },
+              fingerprint: ['mcp_write_backend_failed', 'snapshot'],
+              level: 'error',
+              platform: 'node',
+              sdk: sentrySdk,
+              server_name: '<server_name>',
+              tags: {
+                event: 'mcp_write_backend_failed',
+                kind: 'snapshot',
+                safe_logger: 'true',
+              },
+              timestamp: '<timestamp>',
+            },
+          ]),
+          sentryRequest(clientReportEnvelope),
+        ],
+      })
+    } finally {
+      await receiver.close()
+    }
+  })
+
+  it('sends the config failure before exiting with code 2', async () => {
+    const receiver = await startSentryReceiver()
+    try {
+      const exitCode = await runChild(
+        "await import('./src/index.ts')",
+        receiver.dsn,
+      )
+
+      const output = (): unknown => capturedOutput(exitCode, receiver.requests)
+      expect(output()).toStrictEqual({
+        exitCode: 2,
+        requests: [
+          sentryRequest([
+            envelopeHeader,
+            { type: 'event' },
+            {
+              contexts: eventContext,
+              environment: 'test',
+              event_id: '<event_id>',
+              exception: {
+                values: [
+                  {
+                    mechanism: { handled: true, type: 'generic' },
+                    stacktrace: {
+                      frames: [
+                        {
+                          filename: 'node:internal/modules/esm/loader',
+                          function: '?',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'loader',
+                        },
+                        {
+                          filename: 'node:internal/modules/esm/module_job',
+                          function: 'ModuleJobSync.run',
+                          in_app: false,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'module_job',
+                        },
+                        {
+                          filename: '<workspace>/mcp/src/index.ts',
+                          function: '<anonymous>',
+                          in_app: true,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'src:index.ts',
+                        },
+                        {
+                          filename: '<workspace>/mcp/src/logger.ts',
+                          function: 'SafeLogger.error',
+                          in_app: true,
+                          lineno: '<lineno>',
+                          colno: '<colno>',
+                          module: 'src:logger.ts',
+                        },
+                      ],
+                    },
+                    type: 'Error',
+                    value: 'mcp_config_invalid: config',
+                  },
+                ],
+              },
+              extra: { kind: 'config' },
+              fingerprint: ['mcp_config_invalid', 'config'],
+              level: 'error',
+              platform: 'node',
+              sdk: sentrySdk,
+              server_name: '<server_name>',
+              tags: {
+                event: 'mcp_config_invalid',
+                kind: 'config',
+                safe_logger: 'true',
+              },
+              timestamp: '<timestamp>',
+            },
+          ]),
+          sentryRequest(clientReportEnvelope),
+        ],
+      })
+    } finally {
+      await receiver.close()
+    }
+  }, 10_000)
+
+  it('removes unhandled exception messages and causes while keeping their stacks', async () => {
+    const receiver = await startSentryReceiver()
+    try {
+      const script = `
+        await import('./src/bootstrap.ts')
+        throw new Error('fictional exception detail', {
+          cause: new Error('fictional cause detail'),
+        })
+      `
+      const exitCode = await runChild(script, receiver.dsn)
+
+      const output = (): unknown => capturedOutput(exitCode, receiver.requests)
+      expect(output()).toStrictEqual(expectedUnhandledOutput(false))
+    } finally {
+      await receiver.close()
+    }
+  })
+
+  it('removes unhandled rejection messages and causes while keeping their stacks', async () => {
+    const receiver = await startSentryReceiver()
+    try {
+      const script = `
+        const { shutdownObservability } = await import('./src/bootstrap.ts')
+        Promise.reject(new Error('fictional rejection detail', {
+          cause: new Error('fictional rejection cause'),
+        }))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        await shutdownObservability()
+        process.exit(0)
+      `
+      const exitCode = await runChild(script, receiver.dsn)
+
+      const output = (): unknown => capturedOutput(exitCode, receiver.requests)
+      expect(output()).toStrictEqual(expectedUnhandledOutput(true))
+    } finally {
+      await receiver.close()
+    }
+  })
+
+  it('exits despite an unresponsive Sentry connection', async () => {
+    const receiver = await startSentryReceiver(false)
+    try {
+      const script = `
+        await import('./src/index.ts')
+      `
+      const exitCode = await runChild(script, receiver.dsn, 15_000)
+
+      const output = (): unknown => ({
+        exitCode,
+        requestCount: receiver.requestCount(),
+      })
+      expect(output()).toStrictEqual({ exitCode: 2, requestCount: 2 })
+    } finally {
+      await receiver.close()
+    }
+  }, 20_000)
+})

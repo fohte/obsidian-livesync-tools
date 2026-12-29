@@ -1,11 +1,8 @@
 // eslint-disable-next-line simple-import-sort/imports -- initialize observability before instrumented dependencies
 import { shutdownObservability } from '#bootstrap'
 
-import { LivesyncRevisionWriter } from 'livesync/revision-writer'
-
 import { loadMcpConfig } from '#config'
 import { createHttpApp } from '#http-server'
-import { LiveVaultIndex } from '#live-vault'
 import { SafeLogger } from '#logger'
 import { VaultIndex } from '#vault-index'
 import { getWriteDisabledReason, reportWritesDisabled } from '#write-disabled'
@@ -16,9 +13,10 @@ const configResult = loadMcpConfig()
 if (configResult.isErr()) {
   logger.error('mcp_config_invalid', { kind: 'config' })
   await shutdownObservability()
-  process.exitCode = 2
+  process.exit(2)
 } else {
   const config = configResult.value
+  const { LiveVaultIndex } = await import('#live-vault')
   const index = new VaultIndex(config.exclude)
   const vault = new LiveVaultIndex(config.couchdb, index, logger)
   const startResult = await vault.start()
@@ -31,7 +29,7 @@ if (configResult.isErr()) {
       logger.error('mcp_vault_close_failed', { kind: 'cleanup' })
     }
     await shutdownObservability()
-    process.exitCode = 1
+    process.exit(1)
   } else {
     const writeDisabledReason = getWriteDisabledReason({
       writeEnabled: config.writeEnabled,
@@ -45,17 +43,19 @@ if (configResult.isErr()) {
       config.writeEnabled &&
       writeDisabledReason === undefined &&
       config.snapshotUrl !== undefined
-    const writer = writerEnabled
-      ? new NoteWriter({
-          backend: new LivesyncRevisionWriter(config.couchdb),
-          exclude: config.exclude,
-          handleFilenameCaseSensitive:
-            config.couchdb.handleFilenameCaseSensitive,
-          snapshotUrl: config.snapshotUrl,
-          index,
-          logger,
-        })
-      : undefined
+    let writer: NoteWriter | undefined
+    if (writerEnabled) {
+      const { LivesyncRevisionWriter } =
+        await import('livesync/revision-writer')
+      writer = new NoteWriter({
+        backend: new LivesyncRevisionWriter(config.couchdb),
+        exclude: config.exclude,
+        handleFilenameCaseSensitive: config.couchdb.handleFilenameCaseSensitive,
+        snapshotUrl: config.snapshotUrl,
+        index,
+        logger,
+      })
+    }
     const app = createHttpApp(index, config.host, logger, writer)
     app.listen(config.port, config.host, () => {
       logger.info('mcp_server_started')
