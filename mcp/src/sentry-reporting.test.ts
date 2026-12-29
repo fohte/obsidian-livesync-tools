@@ -620,8 +620,8 @@ describe('Sentry reporting', { timeout: 20_000 }, () => {
         await import('./src/bootstrap.ts')
         const credentials = ['fictional-user', 'fictional-secret'].join(String.fromCharCode(58))
         const destination = new URL('https://' + credentials + '@fictional.invalid/db')
-        throw new Error('fictional exception detail\\n    at ' + destination.href + ':12:3', {
-          cause: new Error('fictional cause detail\\n    at fictional cause function (fictional-cause-source:7:8)'),
+        throw new Error('fictional exception detail\\n    at ' + destination.href, {
+          cause: new Error('fictional cause detail\\n    at fictional cause text'),
         })
       `
       const exitCode = await runChild(script, receiver.dsn)
