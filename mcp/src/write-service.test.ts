@@ -186,6 +186,82 @@ describe('NoteWriter', () => {
     })
   })
 
+  it('rejects writes to an unversioned mismatched note and writes other notes', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('journal/healthy.md', {
+      content: Buffer.from('original'),
+      rev: '1-test',
+    })
+    const { writer, index } = createWriter(backend)
+    index.upsert('journal/mismatched.md', 'enumerated content')
+    index.upsert('journal/healthy.md', 'original', '1-test')
+
+    const createMismatch = await writer.write({
+      kind: 'create',
+      path: 'journal/mismatched.md',
+      content: 'replacement',
+    })
+    const appendMismatch = await writer.write({
+      kind: 'append',
+      path: 'journal/mismatched.md',
+      rev: '1-test',
+      text: 'append attempt',
+    })
+    const updateMismatch = await writer.write({
+      kind: 'update_content',
+      path: 'journal/mismatched.md',
+      rev: '1-test',
+      content: 'update attempt',
+    })
+    const createHealthy = await writer.write({
+      kind: 'create',
+      path: 'journal/new.md',
+      content: 'new note',
+    })
+    const appendHealthy = await writer.write({
+      kind: 'append',
+      path: 'journal/healthy.md',
+      rev: '1-test',
+      text: 'second line',
+    })
+    const updateHealthy = await writer.write({
+      kind: 'update_content',
+      path: 'journal/healthy.md',
+      rev: '2-test',
+      content: 'updated note',
+    })
+    const output = (): unknown => ({
+      mismatchedErrors: [createMismatch, appendMismatch, updateMismatch].map(
+        (result) =>
+          result.isErr() && result.error instanceof NoteWriterError
+            ? result.error.code
+            : undefined,
+      ),
+      healthyWrites: [
+        createHealthy.isOk(),
+        appendHealthy.isOk(),
+        updateHealthy.isOk(),
+      ],
+      saved: [
+        backend.files.get('journal/mismatched.md')?.content.toString('utf8'),
+        backend.files.get('journal/new.md')?.content.toString('utf8'),
+        backend.files.get('journal/healthy.md')?.content.toString('utf8'),
+      ],
+      writes: backend.writes,
+    })
+
+    expect(output()).toEqual({
+      mismatchedErrors: [
+        'note_exists',
+        'revision_unavailable',
+        'revision_unavailable',
+      ],
+      healthyWrites: [true, true, true],
+      saved: [undefined, 'new note', 'updated note'],
+      writes: 3,
+    })
+  })
+
   it('refuses to create a case-insensitive match for an indexed path', async () => {
     const backend = new MemoryBackend()
     const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())

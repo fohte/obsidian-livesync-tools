@@ -259,6 +259,216 @@ describe('LiveVaultIndex', () => {
     })
   })
 
+  it('keeps writes enabled and reports a minority of missing derived ids', async () => {
+    const mismatch: VaultFile = {
+      _id: 'stored-mismatch-id',
+      path: 'journal/mismatch.md',
+      type: 'plain',
+      data: ['This note has a different stored id.'],
+    }
+    const temporaryMismatch: VaultFile = {
+      _id: 'stored-temporary-id',
+      path: 'journal/temporary.md',
+      type: 'plain',
+      data: ['This note has a temporary read failure.'],
+    }
+    const presentMismatch: VaultFile = {
+      _id: 'stored-present-id',
+      path: 'journal/present.md',
+      type: 'plain',
+      data: ['The derived id reads another document.'],
+    }
+    const matching: VaultFile[] = [
+      {
+        path: 'journal/first.md',
+        type: 'plain',
+        data: ['This note has a matching id.'],
+      },
+      {
+        path: 'journal/second.md',
+        type: 'plain',
+        data: ['This note has a matching id.'],
+      },
+    ]
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      mismatch,
+      temporaryMismatch,
+      presentMismatch,
+      ...matching,
+    ])
+    const mismatchId = 'derived-missing-id'
+    const temporaryId = 'derived-temporary-id'
+    const presentId = 'derived-present-id'
+    client.pathIds.set(mismatch.path, mismatchId)
+    client.pathIds.set(temporaryMismatch.path, temporaryId)
+    client.pathIds.set('journal/other-document.md', presentId)
+    client.files.set('journal/other-document.md', {
+      path: 'journal/other-document.md',
+      type: 'plain',
+      data: ['A different document.'],
+    })
+    client.pathIds.set(presentMismatch.path, presentId)
+    client.getByIdErrors.set(
+      mismatchId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    client.getByIdErrors.set(
+      temporaryId,
+      Object.assign(new Error('temporary read failure'), { status: 503 }),
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      errors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_document_id_mismatch', { count: 1 }],
+      ],
+    })
+  })
+
+  it('disables writes when every uppercase-path note has a mismatched id', async () => {
+    const uppercaseFiles: VaultFile[] = [
+      {
+        _id: 'stored-upper-one',
+        path: 'Notes/UpperOne.md',
+        type: 'plain',
+        data: ['An uppercase-path mismatch.'],
+      },
+      {
+        _id: 'stored-upper-two',
+        path: 'Notes/UpperTwo.md',
+        type: 'plain',
+        data: ['Another uppercase-path mismatch.'],
+      },
+    ]
+    const matchingFiles: VaultFile[] = [
+      'journal/one.md',
+      'journal/two.md',
+      'journal/three.md',
+      'journal/four.md',
+    ].map((path) => ({ path, type: 'plain', data: ['A matching note.'] }))
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      ...uppercaseFiles,
+      ...matchingFiles,
+    ])
+    const missingIds = uppercaseFiles.map((file, index) => {
+      const id = `derived-upper-${index.toString()}`
+      client.pathIds.set(file.path, id)
+      client.getByIdErrors.set(
+        id,
+        Object.assign(new Error('document is missing'), { status: 404 }),
+      )
+      return id
+    })
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      missingIds,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: false,
+      missingIds: ['derived-upper-0', 'derived-upper-1'],
+      errors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 2 },
+        ],
+      ],
+    })
+  })
+
+  it.each([
+    {
+      name: 'all notes mismatch',
+      files: [
+        {
+          _id: 'stored-first',
+          path: 'journal/first.md',
+          type: 'plain',
+          data: ['First note.'],
+        },
+        {
+          _id: 'stored-second',
+          path: 'journal/second.md',
+          type: 'plain',
+          data: ['Second note.'],
+        },
+      ] satisfies VaultFile[],
+      expectedMismatchCount: 2,
+    },
+    {
+      name: 'mismatches equal matches',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          path: 'journal/matching.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+      ] satisfies VaultFile[],
+      expectedMismatchCount: 1,
+    },
+  ])('disables writes when $name', async ({ files, expectedMismatchCount }) => {
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, files)
+    const mismatchFiles = files.filter((file) => file._id !== undefined)
+    mismatchFiles.forEach((file, index) => {
+      const id = `derived-mismatch-${index.toString()}`
+      client.pathIds.set(file.path, id)
+      client.getByIdErrors.set(
+        id,
+        Object.assign(new Error('document is missing'), { status: 404 }),
+      )
+    })
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: false,
+      errors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: expectedMismatchCount },
+        ],
+      ],
+    })
+  })
+
   it('keeps writes enabled when derived ids match the vault', async () => {
     const file: VaultFile = {
       path: 'Journal/Welcome.md',

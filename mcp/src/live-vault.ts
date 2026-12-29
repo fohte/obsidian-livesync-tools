@@ -152,20 +152,29 @@ export class LiveVaultIndex {
     const initialRefreshes: Promise<{
       readonly derivedId: string
       readonly enumeratedId: string
+      readonly pathHasUppercase: boolean
       readonly outcome: RefreshOutcome | 'error'
     }>[] = []
     let mismatchCount = 0
+    let matchCount = 0
+    let uppercaseMismatchCount = 0
+    let uppercaseMatchCount = 0
     const collectInitialRefreshes = async (): Promise<void> => {
       const refreshes = await Promise.all(initialRefreshes)
       for (const refresh of refreshes) {
-        if (refresh.outcome !== 'missing') continue
-        if (refresh.enumeratedId !== refresh.derivedId) {
-          mismatchCount += 1
-        } else {
-          this.logger.error('mcp_index_initial_refresh_failed', {
-            kind: 'not_found',
-          })
+        if (refresh.enumeratedId === refresh.derivedId) {
+          matchCount += 1
+          if (refresh.pathHasUppercase) uppercaseMatchCount += 1
+          if (refresh.outcome === 'missing') {
+            this.logger.error('mcp_index_initial_refresh_failed', {
+              kind: 'not_found',
+            })
+          }
+          continue
         }
+        if (refresh.outcome !== 'missing') continue
+        mismatchCount += 1
+        if (refresh.pathHasUppercase) uppercaseMismatchCount += 1
       }
       initialRefreshes.length = 0
     }
@@ -200,6 +209,7 @@ export class LiveVaultIndex {
           }).then((outcome) => ({
             derivedId: id,
             enumeratedId: file._id,
+            pathHasUppercase: /\p{Lu}/u.test(path),
             outcome,
           })),
         )
@@ -208,12 +218,18 @@ export class LiveVaultIndex {
       }
     }
     await collectInitialRefreshes()
-    if (mismatchCount > 0) {
+    const settingsMismatch =
+      (mismatchCount > 0 && mismatchCount >= matchCount) ||
+      (uppercaseMismatchCount > 0 &&
+        uppercaseMismatchCount >= uppercaseMatchCount)
+    if (settingsMismatch) {
       this.writeSafe = false
       this.logger.error('mcp_livesync_settings_mismatch', {
         kind: 'document_id_mismatch',
         count: mismatchCount,
       })
+    } else if (mismatchCount > 0) {
+      this.logger.error('mcp_document_id_mismatch', { count: mismatchCount })
     }
     phase.kind = 'document_indexing'
     this.loading = false

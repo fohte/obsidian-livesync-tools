@@ -7,6 +7,7 @@ import { createHttpApp } from '#http-server'
 import { LiveVaultIndex } from '#live-vault'
 import { SafeLogger } from '#logger'
 import { VaultIndex } from '#vault-index'
+import { getWriteDisabledReason, reportWritesDisabled } from '#write-disabled'
 import { NoteWriter } from '#write-service'
 
 const logger = new SafeLogger()
@@ -29,6 +30,14 @@ if (configResult.isErr()) {
     }
     process.exitCode = 1
   } else {
+    const writeDisabledReason = getWriteDisabledReason({
+      writeEnabled: config.writeEnabled,
+      snapshotUrl: config.snapshotUrl,
+      canWrite: vault.canWrite,
+    })
+    if (writeDisabledReason !== undefined) {
+      reportWritesDisabled(logger, writeDisabledReason)
+    }
     const writer =
       config.writeEnabled && config.snapshotUrl !== undefined && vault.canWrite
         ? new NoteWriter({

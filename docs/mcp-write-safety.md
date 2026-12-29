@@ -4,6 +4,12 @@ MCP write tools let ChatGPT create and edit Markdown notes while preserving a re
 
 The server does not authenticate callers or enforce human approval. ChatGPT's default confirmation dialog applies to calls routed through ChatGPT; direct MCP callers are not covered by it. Restrict network access or put the server behind an authenticated gateway. Every write still checks the current LiveSync revision, validates the path and secret patterns, and saves a before snapshot.
 
+## Startup ID checks
+
+For each enumerated Markdown note, startup compares its document ID with the ID derived from its path and attempts to read the derived ID. A differing ID counts as a mismatch only when that read returns not found. Matching IDs count as matches; temporary read failures and reads of another document count as neither. Write tools are disabled when mismatches are at least as common as matches across all Markdown notes or among notes whose paths contain uppercase letters. The server logs `mcp_livesync_settings_mismatch` with the mismatch count in this case. Otherwise, it logs `mcp_document_id_mismatch` with the count and keeps write tools available. An individually mismatched note can still reject writes, while other notes remain writable.
+
+When `MCP_WRITE_ENABLED=true` but write tools are unavailable, the server logs `mcp_writes_disabled` at error level on startup and every hour. The `reason` is `settings_mismatch` when the LiveSync settings mismatch, or `snapshot_url_missing` when `MCP_SNAPSHOT_URL` is unset. `settings_mismatch` takes precedence when both apply. The server does not emit this event when `MCP_WRITE_ENABLED` is not `true`.
+
 ## Available operations
 
 - `create_note` creates a missing `.md` note.
