@@ -10,7 +10,7 @@ export class SafeLogger {
     fields: Readonly<Record<string, number | string>> = {},
   ): void {
     console.error(JSON.stringify({ event, level: 'error', ...fields }))
-    const kind = fields['kind']
+    const kind = fields['kind'] ?? fields['reason']
     captureWithFingerprint(event, [event, String(kind ?? 'unknown')], {
       level: 'error',
       tags: {

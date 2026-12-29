@@ -25,13 +25,16 @@ describe('SafeLogger', () => {
       operation: 'write',
       count: 2,
     })
+    logger.error('mcp_document_id_mismatch', { count: 3 })
+    logger.error('mcp_writes_disabled', { reason: 'settings_mismatch' })
+    logger.error('mcp_writes_disabled', { reason: 'snapshot_url_missing' })
 
     const output = (): unknown => ({
       sentry: captureWithFingerprint.mock.calls,
       stderr: stderr.mock.calls,
     })
 
-    expect(output()).toEqual({
+    expect(output()).toStrictEqual({
       sentry: [
         [
           'mcp_write_backend_failed',
@@ -49,6 +52,47 @@ describe('SafeLogger', () => {
             },
           },
         ],
+        [
+          'mcp_document_id_mismatch',
+          ['mcp_document_id_mismatch', 'unknown'],
+          {
+            level: 'error',
+            tags: {
+              event: 'mcp_document_id_mismatch',
+            },
+            extras: {
+              count: 3,
+            },
+          },
+        ],
+        [
+          'mcp_writes_disabled',
+          ['mcp_writes_disabled', 'settings_mismatch'],
+          {
+            level: 'error',
+            tags: {
+              event: 'mcp_writes_disabled',
+              kind: 'settings_mismatch',
+            },
+            extras: {
+              reason: 'settings_mismatch',
+            },
+          },
+        ],
+        [
+          'mcp_writes_disabled',
+          ['mcp_writes_disabled', 'snapshot_url_missing'],
+          {
+            level: 'error',
+            tags: {
+              event: 'mcp_writes_disabled',
+              kind: 'snapshot_url_missing',
+            },
+            extras: {
+              reason: 'snapshot_url_missing',
+            },
+          },
+        ],
       ],
       stderr: [
         [
@@ -58,6 +102,27 @@ describe('SafeLogger', () => {
             kind: 'networkerror',
             operation: 'write',
             count: 2,
+          }),
+        ],
+        [
+          JSON.stringify({
+            event: 'mcp_document_id_mismatch',
+            level: 'error',
+            count: 3,
+          }),
+        ],
+        [
+          JSON.stringify({
+            event: 'mcp_writes_disabled',
+            level: 'error',
+            reason: 'settings_mismatch',
+          }),
+        ],
+        [
+          JSON.stringify({
+            event: 'mcp_writes_disabled',
+            level: 'error',
+            reason: 'snapshot_url_missing',
           }),
         ],
       ],

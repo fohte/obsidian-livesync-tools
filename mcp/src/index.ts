@@ -1,6 +1,8 @@
+// eslint-disable-next-line simple-import-sort/imports -- initialize observability before instrumented dependencies
+import { shutdownObservability } from '#bootstrap'
+
 import { LivesyncRevisionWriter } from 'livesync/revision-writer'
 
-import { shutdownObservability } from '#bootstrap'
 import { loadMcpConfig } from '#config'
 import { createHttpApp } from '#http-server'
 import { LiveVaultIndex } from '#live-vault'
