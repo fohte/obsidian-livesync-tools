@@ -277,7 +277,7 @@ describe('LiveVaultIndex', () => {
 
   it.each([
     {
-      name: 'no notes have no mismatch events and keep writes enabled',
+      name: 'keeps writes enabled without logging when there are no notes',
       files: [],
       readFailures: [],
       otherDocuments: [],
@@ -285,7 +285,7 @@ describe('LiveVaultIndex', () => {
       expectedErrors: [],
     },
     {
-      name: 'all notes mismatch',
+      name: 'disables writes when all notes mismatch',
       files: [
         {
           _id: 'stored-first',
@@ -314,7 +314,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'mismatch and match counts tie',
+      name: 'disables writes when mismatch and match counts tie',
       files: [
         {
           _id: 'stored-mismatch',
@@ -339,7 +339,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'one lowercase-path mismatch among two matches',
+      name: 'keeps writes enabled when one lowercase-path mismatch is among two matches',
       files: [
         {
           _id: 'stored-mismatch',
@@ -364,7 +364,7 @@ describe('LiveVaultIndex', () => {
       expectedErrors: [['mcp_document_id_mismatch', { count: 1 }]],
     },
     {
-      name: 'uppercase-path mismatch and match counts tie despite more lowercase matches',
+      name: 'disables writes when uppercase-path mismatch and match counts tie despite more lowercase matches',
       files: [
         {
           _id: 'stored-mismatch',
@@ -392,7 +392,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'a temporary failure and another document are excluded from a tied count',
+      name: 'disables writes when temporary failures and another document are excluded from a tied count',
       files: [
         {
           _id: 'stored-mismatch',
@@ -438,7 +438,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'a matching ID counts as a match after a temporary read failure',
+      name: 'keeps writes enabled when a matching ID has a temporary read failure',
       files: [
         {
           _id: 'stored-mismatch',
@@ -470,7 +470,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'every uppercase-path note mismatches despite more lowercase matches',
+      name: 'disables writes when every uppercase-path note mismatches despite more lowercase matches',
       files: [
         {
           _id: 'stored-upper-one',
@@ -505,25 +505,13 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'another document and a temporary failure are excluded from mismatch counts',
+      name: 'keeps writes enabled when one uppercase-path mismatch is among two matches',
       files: [
         {
           _id: 'stored-mismatch',
           path: 'Notes/Mismatch.md',
           type: 'plain',
           data: ['A mismatched note.'],
-        },
-        {
-          _id: 'stored-temporary',
-          path: 'journal/temporary.md',
-          type: 'plain',
-          data: ['A note with a temporary read failure.'],
-        },
-        {
-          _id: 'stored-present',
-          path: 'journal/present.md',
-          type: 'plain',
-          data: ['The derived id reads another document.'],
         },
         {
           path: 'Notes/First.md',
@@ -536,21 +524,10 @@ describe('LiveVaultIndex', () => {
           data: ['Another matching note.'],
         },
       ],
-      readFailures: [
-        { path: 'Notes/Mismatch.md', status: 404 },
-        { path: 'journal/temporary.md', status: 503 },
-      ],
-      otherDocuments: [
-        {
-          path: 'journal/present.md',
-          documentPath: 'journal/other-document.md',
-        },
-      ],
+      readFailures: [{ path: 'Notes/Mismatch.md', status: 404 }],
+      otherDocuments: [],
       expectedCanWrite: true,
-      expectedErrors: [
-        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
-        ['mcp_document_id_mismatch', { count: 1 }],
-      ],
+      expectedErrors: [['mcp_document_id_mismatch', { count: 1 }]],
     },
   ] satisfies {
     name: string
@@ -560,7 +537,7 @@ describe('LiveVaultIndex', () => {
     expectedCanWrite: boolean
     expectedErrors: unknown[]
   }[])(
-    'sets write availability when $name',
+    '$name',
     async ({
       files,
       readFailures,
