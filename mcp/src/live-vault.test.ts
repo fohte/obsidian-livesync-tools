@@ -9,6 +9,12 @@ import {
   LiveVaultIndex,
 } from '#live-vault'
 import { VaultIndex } from '#vault-index'
+import { NoteWriter, NoteWriterError } from '#write-service'
+import {
+  defaultExclude,
+  MemoryBackend,
+  snapshotResponse,
+} from '#write-service.test-utils'
 
 vi.mock('livesync', () => ({
   createLivesyncClient: () => undefined,
@@ -259,10 +265,10 @@ describe('LiveVaultIndex', () => {
     })
   })
 
-  it('keeps writes enabled and reports a minority of missing derived ids', async () => {
+  it('keeps writes enabled when uppercase-path mismatches are a minority', async () => {
     const mismatch: VaultFile = {
       _id: 'stored-mismatch-id',
-      path: 'journal/mismatch.md',
+      path: 'Notes/Mismatch.md',
       type: 'plain',
       data: ['This note has a different stored id.'],
     }
@@ -278,14 +284,15 @@ describe('LiveVaultIndex', () => {
       type: 'plain',
       data: ['The derived id reads another document.'],
     }
+    const healthyFile: VaultFile = {
+      path: 'Notes/First.md',
+      type: 'plain',
+      data: ['This note has a matching id.'],
+    }
     const matching: VaultFile[] = [
+      healthyFile,
       {
-        path: 'journal/first.md',
-        type: 'plain',
-        data: ['This note has a matching id.'],
-      },
-      {
-        path: 'journal/second.md',
+        path: 'Notes/Second.md',
         type: 'plain',
         data: ['This note has a matching id.'],
       },
@@ -322,10 +329,62 @@ describe('LiveVaultIndex', () => {
     const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
 
     const start = await vault.start()
+    const backend = new MemoryBackend()
+    backend.files.set(healthyFile.path, {
+      content: Buffer.from('healthy note'),
+      rev: '1-test',
+    })
+    const writer = new NoteWriter({
+      backend,
+      exclude: defaultExclude,
+      handleFilenameCaseSensitive: false,
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: vi.fn() },
+      fetcher: async () => snapshotResponse(),
+    })
+    const createMismatch = await writer.write({
+      kind: 'create',
+      path: mismatch.path,
+      content: 'replacement',
+    })
+    const appendMismatch = await writer.write({
+      kind: 'append',
+      path: mismatch.path,
+      rev: '1-test',
+      text: 'append attempt',
+    })
+    const updateMismatch = await writer.write({
+      kind: 'update_content',
+      path: mismatch.path,
+      rev: '1-test',
+      content: 'update attempt',
+    })
+    const healthyWrite = await writer.write({
+      kind: 'append',
+      path: healthyFile.path,
+      rev: '1-test',
+      text: 'accepted update',
+    })
     const output = (): unknown => ({
       started: start.isOk(),
       canWrite: vault.canWrite,
       errors: logger.error.mock.calls,
+      mismatchedNote: {
+        text: index.fetch(mismatch.path)?.text,
+        rev: index.fetch(mismatch.path)?.rev,
+      },
+      mismatchedErrors: [createMismatch, appendMismatch, updateMismatch].map(
+        (result) =>
+          result.isErr() && result.error instanceof NoteWriterError
+            ? result.error.code
+            : undefined,
+      ),
+      healthyWrite: healthyWrite.isOk(),
+      savedHealthyNote: backend.files
+        .get(healthyFile.path)
+        ?.content.toString('utf8'),
+      writeCount: backend.writes,
     })
 
     expect(output()).toEqual({
@@ -335,6 +394,18 @@ describe('LiveVaultIndex', () => {
         ['mcp_index_initial_refresh_failed', { kind: 'error' }],
         ['mcp_document_id_mismatch', { count: 1 }],
       ],
+      mismatchedNote: {
+        text: 'This note has a different stored id.',
+        rev: undefined,
+      },
+      mismatchedErrors: [
+        'note_exists',
+        'revision_unavailable',
+        'revision_unavailable',
+      ],
+      healthyWrite: true,
+      savedHealthyNote: 'healthy note\naccepted update',
+      writeCount: 1,
     })
   })
 

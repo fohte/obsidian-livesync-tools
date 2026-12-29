@@ -38,18 +38,21 @@ if (configResult.isErr()) {
     if (writeDisabledReason !== undefined) {
       reportWritesDisabled(logger, writeDisabledReason)
     }
-    const writer =
-      config.writeEnabled && config.snapshotUrl !== undefined && vault.canWrite
-        ? new NoteWriter({
-            backend: new LivesyncRevisionWriter(config.couchdb),
-            exclude: config.exclude,
-            handleFilenameCaseSensitive:
-              config.couchdb.handleFilenameCaseSensitive,
-            snapshotUrl: config.snapshotUrl,
-            index,
-            logger,
-          })
-        : undefined
+    const writerEnabled =
+      config.writeEnabled &&
+      writeDisabledReason === undefined &&
+      config.snapshotUrl !== undefined
+    const writer = writerEnabled
+      ? new NoteWriter({
+          backend: new LivesyncRevisionWriter(config.couchdb),
+          exclude: config.exclude,
+          handleFilenameCaseSensitive:
+            config.couchdb.handleFilenameCaseSensitive,
+          snapshotUrl: config.snapshotUrl,
+          index,
+          logger,
+        })
+      : undefined
     const app = createHttpApp(index, config.host, logger, writer)
     app.listen(config.port, config.host, () => {
       logger.info('mcp_server_started')

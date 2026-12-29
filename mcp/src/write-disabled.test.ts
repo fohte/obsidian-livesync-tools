@@ -7,36 +7,47 @@ describe('write-disabled reporting', () => {
     vi.useRealTimers()
   })
 
-  it('reports the settings mismatch before a missing snapshot URL', () => {
-    const output = (): unknown => [
-      getWriteDisabledReason({
+  it.each([
+    {
+      name: 'is not reported when writes are not enabled',
+      availability: {
         writeEnabled: false,
         snapshotUrl: undefined,
         canWrite: false,
-      }),
-      getWriteDisabledReason({
+      },
+      expected: undefined,
+    },
+    {
+      name: 'prefers settings mismatch when the snapshot URL is missing',
+      availability: {
         writeEnabled: true,
         snapshotUrl: undefined,
         canWrite: false,
-      }),
-      getWriteDisabledReason({
+      },
+      expected: 'settings_mismatch',
+    },
+    {
+      name: 'reports a missing snapshot URL',
+      availability: {
         writeEnabled: true,
         snapshotUrl: undefined,
         canWrite: true,
-      }),
-      getWriteDisabledReason({
+      },
+      expected: 'snapshot_url_missing',
+    },
+    {
+      name: 'is not reported when writes are available',
+      availability: {
         writeEnabled: true,
         snapshotUrl: 'http://backup.example.invalid/snapshots',
         canWrite: true,
-      }),
-    ]
+      },
+      expected: undefined,
+    },
+  ])('$name', ({ availability, expected }) => {
+    const output = (): unknown => getWriteDisabledReason(availability)
 
-    expect(output()).toEqual([
-      undefined,
-      'settings_mismatch',
-      'snapshot_url_missing',
-      undefined,
-    ])
+    expect(output()).toEqual(expected)
   })
 
   it('logs immediately and every hour while writes remain disabled', () => {
