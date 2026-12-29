@@ -7,6 +7,7 @@ import { createHttpApp } from '#http-server'
 import { LiveVaultIndex } from '#live-vault'
 import { SafeLogger } from '#logger'
 import { VaultIndex } from '#vault-index'
+import { getWriteDisabledReason, reportWritesDisabled } from '#write-disabled'
 import { NoteWriter } from '#write-service'
 
 const logger = new SafeLogger()
@@ -29,18 +30,29 @@ if (configResult.isErr()) {
     }
     process.exitCode = 1
   } else {
-    const writer =
-      config.writeEnabled && config.snapshotUrl !== undefined && vault.canWrite
-        ? new NoteWriter({
-            backend: new LivesyncRevisionWriter(config.couchdb),
-            exclude: config.exclude,
-            handleFilenameCaseSensitive:
-              config.couchdb.handleFilenameCaseSensitive,
-            snapshotUrl: config.snapshotUrl,
-            index,
-            logger,
-          })
-        : undefined
+    const writeDisabledReason = getWriteDisabledReason({
+      writeEnabled: config.writeEnabled,
+      snapshotUrl: config.snapshotUrl,
+      canWrite: vault.canWrite,
+    })
+    if (writeDisabledReason !== undefined) {
+      reportWritesDisabled(logger, writeDisabledReason)
+    }
+    const writerEnabled =
+      config.writeEnabled &&
+      writeDisabledReason === undefined &&
+      config.snapshotUrl !== undefined
+    const writer = writerEnabled
+      ? new NoteWriter({
+          backend: new LivesyncRevisionWriter(config.couchdb),
+          exclude: config.exclude,
+          handleFilenameCaseSensitive:
+            config.couchdb.handleFilenameCaseSensitive,
+          snapshotUrl: config.snapshotUrl,
+          index,
+          logger,
+        })
+      : undefined
     const app = createHttpApp(index, config.host, logger, writer)
     app.listen(config.port, config.host, () => {
       logger.info('mcp_server_started')

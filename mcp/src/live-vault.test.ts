@@ -9,6 +9,12 @@ import {
   LiveVaultIndex,
 } from '#live-vault'
 import { VaultIndex } from '#vault-index'
+import { NoteWriter, NoteWriterError } from '#write-service'
+import {
+  defaultExclude,
+  MemoryBackend,
+  snapshotResponse,
+} from '#write-service.test-utils'
 
 vi.mock('livesync', () => ({
   createLivesyncClient: () => undefined,
@@ -161,6 +167,16 @@ const couchdb = {
   handleFilenameCaseSensitive: false,
 } satisfies CouchDbConfig
 
+const createLiveVault = (files: VaultFile[]) => {
+  const database = new FakeChangesDatabase()
+  const client = new FakeLivesyncClient(database, files)
+  const logger = { info: vi.fn(), error: vi.fn() }
+  const index = new VaultIndex({ paths: [], secretPatterns: [] })
+  const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+  return { client, logger, index, vault }
+}
+
 describe('LiveVaultIndex', () => {
   it('continues startup when a path cannot be converted to an id', async () => {
     const unresolvedFile: VaultFile = {
@@ -256,6 +272,428 @@ describe('LiveVaultIndex', () => {
           { kind: 'document_id_mismatch', count: 1 },
         ],
       ],
+    })
+  })
+
+  it.each([
+    {
+      name: 'keeps writes enabled without logging when there are no notes',
+      files: [],
+      readFailures: [],
+      otherDocuments: [],
+      expectedCanWrite: true,
+      expectedErrors: [],
+    },
+    {
+      name: 'disables writes when all notes mismatch',
+      files: [
+        {
+          _id: 'stored-first',
+          path: 'journal/first.md',
+          type: 'plain',
+          data: ['First note.'],
+        },
+        {
+          _id: 'stored-second',
+          path: 'journal/second.md',
+          type: 'plain',
+          data: ['Second note.'],
+        },
+      ],
+      readFailures: [
+        { path: 'journal/first.md', status: 404 },
+        { path: 'journal/second.md', status: 404 },
+      ],
+      otherDocuments: [],
+      expectedCanWrite: false,
+      expectedErrors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 2 },
+        ],
+      ],
+    },
+    {
+      name: 'disables writes when mismatch and match counts tie',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          path: 'journal/matching.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+      ],
+      readFailures: [{ path: 'journal/mismatch.md', status: 404 }],
+      otherDocuments: [],
+      expectedCanWrite: false,
+      expectedErrors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    },
+    {
+      name: 'keeps writes enabled when one lowercase-path mismatch is among two matches',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          path: 'journal/first.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+        {
+          path: 'journal/second.md',
+          type: 'plain',
+          data: ['Another matching note.'],
+        },
+      ],
+      readFailures: [{ path: 'journal/mismatch.md', status: 404 }],
+      otherDocuments: [],
+      expectedCanWrite: true,
+      expectedErrors: [['mcp_document_id_mismatch', { count: 1 }]],
+    },
+    {
+      name: 'disables writes when uppercase-path mismatch and match counts tie despite more lowercase matches',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'Notes/Mismatch.md',
+          type: 'plain',
+          data: ['An uppercase-path mismatch.'],
+        },
+        {
+          path: 'Notes/Matching.md',
+          type: 'plain',
+          data: ['An uppercase-path match.'],
+        },
+        ...['journal/first.md', 'journal/second.md', 'journal/third.md'].map(
+          (path) => ({ path, type: 'plain', data: ['A matching note.'] }),
+        ),
+      ],
+      readFailures: [{ path: 'Notes/Mismatch.md', status: 404 }],
+      otherDocuments: [],
+      expectedCanWrite: false,
+      expectedErrors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    },
+    {
+      name: 'disables writes when temporary failures and another document are excluded from a tied count',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          _id: 'stored-temporary',
+          path: 'journal/temporary.md',
+          type: 'plain',
+          data: ['A note with a temporary read failure.'],
+        },
+        {
+          _id: 'stored-present',
+          path: 'journal/present.md',
+          type: 'plain',
+          data: ['The derived id reads another document.'],
+        },
+        {
+          path: 'journal/matching.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+      ],
+      readFailures: [
+        { path: 'journal/mismatch.md', status: 404 },
+        { path: 'journal/temporary.md', status: 503 },
+      ],
+      otherDocuments: [
+        {
+          path: 'journal/present.md',
+          documentPath: 'journal/other-document.md',
+        },
+      ],
+      expectedCanWrite: false,
+      expectedErrors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    },
+    {
+      name: 'keeps writes enabled when a matching ID has a temporary read failure',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          _id: 'derived-journal/temporary.md',
+          path: 'journal/temporary.md',
+          type: 'plain',
+          data: ['A note with a temporary read failure.'],
+        },
+        {
+          path: 'journal/matching.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+      ],
+      readFailures: [
+        { path: 'journal/mismatch.md', status: 404 },
+        { path: 'journal/temporary.md', status: 503 },
+      ],
+      otherDocuments: [],
+      expectedCanWrite: true,
+      expectedErrors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_document_id_mismatch', { count: 1 }],
+      ],
+    },
+    {
+      name: 'disables writes when every uppercase-path note mismatches despite more lowercase matches',
+      files: [
+        {
+          _id: 'stored-upper-one',
+          path: 'Notes/UpperOne.md',
+          type: 'plain',
+          data: ['An uppercase-path mismatch.'],
+        },
+        {
+          _id: 'stored-upper-two',
+          path: 'Notes/UpperTwo.md',
+          type: 'plain',
+          data: ['Another uppercase-path mismatch.'],
+        },
+        ...[
+          'journal/one.md',
+          'journal/two.md',
+          'journal/three.md',
+          'journal/four.md',
+        ].map((path) => ({ path, type: 'plain', data: ['A matching note.'] })),
+      ],
+      readFailures: [
+        { path: 'Notes/UpperOne.md', status: 404 },
+        { path: 'Notes/UpperTwo.md', status: 404 },
+      ],
+      otherDocuments: [],
+      expectedCanWrite: false,
+      expectedErrors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 2 },
+        ],
+      ],
+    },
+    {
+      name: 'keeps writes enabled when one uppercase-path mismatch is among two matches',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'Notes/Mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          path: 'Notes/First.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+        {
+          path: 'Notes/Second.md',
+          type: 'plain',
+          data: ['Another matching note.'],
+        },
+      ],
+      readFailures: [{ path: 'Notes/Mismatch.md', status: 404 }],
+      otherDocuments: [],
+      expectedCanWrite: true,
+      expectedErrors: [['mcp_document_id_mismatch', { count: 1 }]],
+    },
+  ] satisfies {
+    name: string
+    files: VaultFile[]
+    readFailures: { path: string; status: 404 | 503 }[]
+    otherDocuments: { path: string; documentPath: string }[]
+    expectedCanWrite: boolean
+    expectedErrors: unknown[]
+  }[])(
+    '$name',
+    async ({
+      files,
+      readFailures,
+      otherDocuments,
+      expectedCanWrite,
+      expectedErrors,
+    }) => {
+      const { client, logger, vault } = createLiveVault(files)
+      for (const otherDocument of otherDocuments) {
+        const id = `derived-${otherDocument.path}`
+        client.pathIds.set(otherDocument.documentPath, id)
+        client.files.set(otherDocument.documentPath, {
+          path: otherDocument.documentPath,
+          type: 'plain',
+          data: ['A different document.'],
+        })
+        client.pathIds.set(otherDocument.path, id)
+      }
+      for (const failure of readFailures) {
+        const id = `derived-${failure.path}`
+        client.pathIds.set(failure.path, id)
+        client.getByIdErrors.set(
+          id,
+          Object.assign(
+            new Error(
+              failure.status === 404
+                ? 'document is missing'
+                : 'temporary read failure',
+            ),
+            { status: failure.status },
+          ),
+        )
+      }
+
+      const start = await vault.start()
+      const output = () => ({
+        started: start.isOk(),
+        canWrite: vault.canWrite,
+        errors: logger.error.mock.calls,
+      })
+
+      expect(output()).toEqual({
+        started: true,
+        canWrite: expectedCanWrite,
+        errors: expectedErrors,
+      })
+    },
+  )
+
+  it('rejects writes to an individually mismatched note while accepting another note', async () => {
+    const mismatch: VaultFile = {
+      _id: 'stored-mismatch-id',
+      path: 'journal/mismatch.md',
+      type: 'plain',
+      data: ['A mismatched note.'],
+    }
+    const healthyFile: VaultFile = {
+      path: 'journal/healthy.md',
+      type: 'plain',
+      data: ['A matching note.'],
+    }
+    const matchingFile: VaultFile = {
+      path: 'journal/matching.md',
+      type: 'plain',
+      data: ['Another matching note.'],
+    }
+    const { client, logger, index, vault } = createLiveVault([
+      mismatch,
+      healthyFile,
+      matchingFile,
+    ])
+    const mismatchId = 'derived-missing-id'
+    client.pathIds.set(mismatch.path, mismatchId)
+    client.getByIdErrors.set(
+      mismatchId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+
+    const start = await vault.start()
+    const backend = new MemoryBackend()
+    backend.files.set(healthyFile.path, {
+      content: Buffer.from('healthy note'),
+      rev: '1-test',
+    })
+    const writer = new NoteWriter({
+      backend,
+      exclude: defaultExclude,
+      handleFilenameCaseSensitive: false,
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: vi.fn() },
+      fetcher: async () => snapshotResponse(),
+    })
+    const createMismatch = await writer.write({
+      kind: 'create',
+      path: mismatch.path,
+      content: 'replacement',
+    })
+    const appendMismatch = await writer.write({
+      kind: 'append',
+      path: mismatch.path,
+      rev: '1-test',
+      text: 'append attempt',
+    })
+    const updateMismatch = await writer.write({
+      kind: 'update_content',
+      path: mismatch.path,
+      rev: '1-test',
+      content: 'update attempt',
+    })
+    const healthyWrite = await writer.write({
+      kind: 'append',
+      path: healthyFile.path,
+      rev: '1-test',
+      text: 'accepted update',
+    })
+
+    const output = () => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+      mismatchedNote: index.fetch(mismatch.path),
+      mismatchedErrors: [createMismatch, appendMismatch, updateMismatch].map(
+        (result) =>
+          result.isErr() && result.error instanceof NoteWriterError
+            ? result.error.code
+            : undefined,
+      ),
+      healthyWrite: healthyWrite.isOk(),
+      savedHealthyNote: backend.files
+        .get(healthyFile.path)
+        ?.content.toString('utf8'),
+      writeCount: backend.writes,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      errors: [['mcp_document_id_mismatch', { count: 1 }]],
+      mismatchedNote: {
+        id: mismatch.path,
+        path: mismatch.path,
+        title: 'mismatch',
+        url: 'obsidian://open?file=journal%2Fmismatch.md',
+        text: 'A mismatched note.',
+        snippetSource: 'A mismatched note.',
+        tags: [],
+      },
+      mismatchedErrors: [
+        'note_exists',
+        'revision_unavailable',
+        'revision_unavailable',
+      ],
+      healthyWrite: true,
+      savedHealthyNote: 'healthy note\naccepted update',
+      writeCount: 1,
     })
   })
 
