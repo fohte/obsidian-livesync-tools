@@ -1,7 +1,6 @@
-import '#bootstrap'
-
 import { LivesyncRevisionWriter } from 'livesync/revision-writer'
 
+import { shutdownObservability } from '#bootstrap'
 import { loadMcpConfig } from '#config'
 import { createHttpApp } from '#http-server'
 import { LiveVaultIndex } from '#live-vault'
@@ -14,6 +13,7 @@ const logger = new SafeLogger()
 const configResult = loadMcpConfig()
 if (configResult.isErr()) {
   logger.error('mcp_config_invalid', { kind: 'config' })
+  await shutdownObservability()
   process.exitCode = 2
 } else {
   const config = configResult.value
@@ -28,6 +28,7 @@ if (configResult.isErr()) {
     if (closeResult.isErr()) {
       logger.error('mcp_vault_close_failed', { kind: 'cleanup' })
     }
+    await shutdownObservability()
     process.exitCode = 1
   } else {
     const writeDisabledReason = getWriteDisabledReason({
