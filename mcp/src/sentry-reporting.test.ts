@@ -154,8 +154,13 @@ const normalizeString = (value: string): string =>
       'sentry_client=sentry.javascript.node%2F<version>',
     )
 
-const normalizeJson = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(normalizeJson)
+const normalizeJson = (
+  value: unknown,
+  preserveFrameValues = false,
+): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((nested) => normalizeJson(nested, preserveFrameValues))
+  }
   if (typeof value === 'string') return normalizeString(value)
   if (value === null || typeof value !== 'object') return value
 
@@ -163,7 +168,9 @@ const normalizeJson = (value: unknown): unknown => {
     Object.entries(value).map(([key, nested]) => {
       const normalized =
         key === 'frames' && Array.isArray(nested)
-          ? normalizeFrames(nested)
+          ? preserveFrameValues
+            ? nested.map((frame) => normalizeJson(frame, true))
+            : normalizeFrames(nested)
           : [
                 'event_id',
                 'sent_at',
@@ -176,7 +183,7 @@ const normalizeJson = (value: unknown): unknown => {
                 'colno',
               ].includes(key)
             ? `<${key}>`
-            : normalizeJson(nested)
+            : normalizeJson(nested, preserveFrameValues)
       return [key, normalized]
     }),
   )
@@ -191,12 +198,15 @@ const parseEnvelope = (body: string): unknown[] =>
 const capturedOutput = (
   exitCode: number | null,
   requests: ReadonlyArray<SentryRequest>,
+  preserveFrameValues = false,
 ): unknown => ({
   exitCode,
   requests: requests.map(({ method, url, body }) => ({
     method,
     url: normalizeString(url),
-    envelope: parseEnvelope(body).map(normalizeJson),
+    envelope: parseEnvelope(body).map((item) =>
+      normalizeJson(item, preserveFrameValues),
+    ),
   })),
 })
 
@@ -600,6 +610,27 @@ describe('Sentry reporting', { timeout: 20_000 }, () => {
       const exitCode = await runChild(script, receiver.dsn)
 
       const output = (): unknown => capturedOutput(exitCode, receiver.requests)
+      expect(output()).toStrictEqual(expectedUnhandledOutput(false))
+    } finally {
+      await receiver.close()
+    }
+  })
+
+  it('removes frame values parsed from multiline exception messages', async () => {
+    const receiver = await startSentryReceiver()
+    try {
+      const script = `
+        await import('./src/bootstrap.ts')
+        const credentials = ['fictional-user', 'fictional-secret'].join(String.fromCharCode(58))
+        const destination = new URL('https://' + credentials + '@fictional.invalid/db')
+        throw new Error('fictional exception detail\\n    at ' + destination.href, {
+          cause: new Error('fictional cause detail'),
+        })
+      `
+      const exitCode = await runChild(script, receiver.dsn)
+
+      const output = (): unknown =>
+        capturedOutput(exitCode, receiver.requests, true)
       expect(output()).toStrictEqual(expectedUnhandledOutput(false))
     } finally {
       await receiver.close()

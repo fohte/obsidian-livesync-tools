@@ -44,6 +44,14 @@ export const createMcpObservabilityOptions = (): InitObservabilityOptions => ({
           values: exception.values.map((value) => {
             const safeValue = { ...value }
             delete safeValue.value
+            if (safeValue.stacktrace?.frames !== undefined) {
+              safeValue.stacktrace = {
+                ...safeValue.stacktrace,
+                frames: safeValue.stacktrace.frames.filter(
+                  (frame) => frame.lineno !== undefined,
+                ),
+              }
+            }
             return safeValue
           }),
         }
