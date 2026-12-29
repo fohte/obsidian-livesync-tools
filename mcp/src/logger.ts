@@ -1,3 +1,10 @@
+import { captureWithFingerprint } from '@fohte/service-kit/observability'
+
+export const SAFE_LOGGER_TAG = {
+  key: 'safe_logger',
+  value: 'true',
+} as const
+
 export class SafeLogger {
   info(event: string): void {
     console.info(JSON.stringify({ event, level: 'info' }))
@@ -8,6 +15,20 @@ export class SafeLogger {
     fields: Readonly<Record<string, number | string>> = {},
   ): void {
     console.error(JSON.stringify({ event, level: 'error', ...fields }))
+    const kind = fields['kind'] ?? fields['reason']
+    captureWithFingerprint(
+      new Error(kind === undefined ? event : `${event}: ${String(kind)}`),
+      [event, String(kind ?? 'unknown')],
+      {
+        level: 'error',
+        tags: {
+          event,
+          [SAFE_LOGGER_TAG.key]: SAFE_LOGGER_TAG.value,
+          ...(kind !== undefined ? { kind } : {}),
+        },
+        extras: fields,
+      },
+    )
   }
 }
 
