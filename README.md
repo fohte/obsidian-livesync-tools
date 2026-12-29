@@ -177,7 +177,7 @@ Write tools are registered only when `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_
 
 At startup, the server reads Markdown notes into memory and then applies CouchDB changes to its index. Memory use grows with the indexed vault content. If the process stops or the index is stale, check the CouchDB connection and server logs, then restart the container to rebuild the index from CouchDB. Change-feed errors are logged and the server retries the feed automatically. The index is not a backup: recover vault data from CouchDB or your configured backup, then restart the MCP server to reload it.
 
-A note that cannot be resolved to an ID is skipped during startup. A broad LiveSync settings mismatch disables write tools and produces `mcp_writes_disabled` logs while writing remains unavailable. Search and reading stay available. Match `LIVESYNC_OBFUSCATE_PASSPHRASE` and `LIVESYNC_FILENAME_CASE_SENSITIVE` to the vault settings, then restart the container to restore writing after a settings mismatch. For the ID checks, individual note behavior, log reasons, and other recovery steps, see the [MCP write safety policy](docs/mcp-write-safety.md).
+If startup detects a LiveSync settings mismatch, write tools are not registered, and with `MCP_WRITE_ENABLED=true` the server logs `mcp_writes_disabled` on startup and every hour. Isolated ID mismatches do not disable writing to other notes. Search and reading stay available. Match `LIVESYNC_OBFUSCATE_PASSPHRASE` and `LIVESYNC_FILENAME_CASE_SENSITIVE` to the vault settings, then restart the container to restore writing after a settings mismatch. For the ID checks, individual note behavior, log reasons, and other recovery steps, see the [MCP write safety policy](docs/mcp-write-safety.md).
 
 ### Write safety and recovery
 

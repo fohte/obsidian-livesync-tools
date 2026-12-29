@@ -469,6 +469,163 @@ describe('LiveVaultIndex', () => {
     })
   })
 
+  it('keeps writes enabled for one lowercase-path mismatch among two matches', async () => {
+    const mismatch: VaultFile = {
+      _id: 'stored-mismatch-id',
+      path: 'journal/mismatch.md',
+      type: 'plain',
+      data: ['A note with a different stored id.'],
+    }
+    const matching: VaultFile[] = [
+      {
+        path: 'journal/first.md',
+        type: 'plain',
+        data: ['A matching note.'],
+      },
+      {
+        path: 'journal/second.md',
+        type: 'plain',
+        data: ['Another matching note.'],
+      },
+    ]
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [mismatch, ...matching])
+    const derivedId = 'derived-missing-id'
+    client.pathIds.set(mismatch.path, derivedId)
+    client.getByIdErrors.set(
+      derivedId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: true,
+      errors: [['mcp_document_id_mismatch', { count: 1 }]],
+    })
+  })
+
+  it('disables writes when uppercase-path mismatch and match counts are equal', async () => {
+    const uppercaseMismatch: VaultFile = {
+      _id: 'stored-mismatch-id',
+      path: 'Notes/Mismatch.md',
+      type: 'plain',
+      data: ['A note with a different stored id.'],
+    }
+    const uppercaseMatch: VaultFile = {
+      path: 'Notes/Matching.md',
+      type: 'plain',
+      data: ['A matching uppercase-path note.'],
+    }
+    const lowercaseMatches: VaultFile[] = [
+      'journal/first.md',
+      'journal/second.md',
+      'journal/third.md',
+    ].map((path) => ({ path, type: 'plain', data: ['A matching note.'] }))
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      uppercaseMismatch,
+      uppercaseMatch,
+      ...lowercaseMatches,
+    ])
+    const derivedId = 'derived-upper-mismatch-id'
+    client.pathIds.set(uppercaseMismatch.path, derivedId)
+    client.getByIdErrors.set(
+      derivedId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: false,
+      errors: [
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    })
+  })
+
+  it('does not count a temporary read failure when mismatch and match counts tie', async () => {
+    const mismatch: VaultFile = {
+      _id: 'stored-mismatch-id',
+      path: 'journal/mismatch.md',
+      type: 'plain',
+      data: ['A note with a different stored id.'],
+    }
+    const temporarilyUnavailable: VaultFile = {
+      _id: 'stored-temporary-id',
+      path: 'journal/temporary.md',
+      type: 'plain',
+      data: ['A note with a temporary read failure.'],
+    }
+    const matching: VaultFile = {
+      path: 'journal/matching.md',
+      type: 'plain',
+      data: ['A matching note.'],
+    }
+    const database = new FakeChangesDatabase()
+    const client = new FakeLivesyncClient(database, [
+      mismatch,
+      temporarilyUnavailable,
+      matching,
+    ])
+    const missingId = 'derived-missing-id'
+    const temporaryId = 'derived-temporary-id'
+    client.pathIds.set(mismatch.path, missingId)
+    client.pathIds.set(temporarilyUnavailable.path, temporaryId)
+    client.getByIdErrors.set(
+      missingId,
+      Object.assign(new Error('document is missing'), { status: 404 }),
+    )
+    client.getByIdErrors.set(
+      temporaryId,
+      Object.assign(new Error('temporary read failure'), { status: 503 }),
+    )
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
+
+    const start = await vault.start()
+    const output = (): unknown => ({
+      started: start.isOk(),
+      canWrite: vault.canWrite,
+      errors: logger.error.mock.calls,
+    })
+
+    expect(output()).toEqual({
+      started: true,
+      canWrite: false,
+      errors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    })
+  })
+
   it.each([
     {
       name: 'all notes mismatch',

@@ -55,10 +55,11 @@ describe('write-disabled reporting', () => {
     const logger = { error: vi.fn() }
     const timer = reportWritesDisabled(logger, 'snapshot_url_missing')
 
-    vi.advanceTimersByTime(60 * 60 * 1000)
+    vi.advanceTimersByTime(2 * 60 * 60 * 1000)
     clearInterval(timer)
 
     expect(logger.error.mock.calls).toEqual([
+      ['mcp_writes_disabled', { reason: 'snapshot_url_missing' }],
       ['mcp_writes_disabled', { reason: 'snapshot_url_missing' }],
       ['mcp_writes_disabled', { reason: 'snapshot_url_missing' }],
     ])
