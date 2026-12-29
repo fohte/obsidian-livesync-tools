@@ -16,7 +16,7 @@ To restore writing after a settings mismatch, set `LIVESYNC_OBFUSCATE_PASSPHRASE
 
 For an individual mismatch, the startup index retains the enumerated note without a revision: `fetch` omits `rev`, `append_note` and `update_note` reject the note, and `create_note` rejects its indexed path as already existing. A later change may add a revision to the index, but writes can still fail with `note_missing` because the writer reads by the derived ID. The mismatch log does not include note paths, and the MCP server does not repair document IDs. A `fetch` response without `rev` is a candidate for investigation, though temporary read failures can produce the same response. Resolve the inconsistency outside these write tools, then restart the server to rebuild the index.
 
-A note whose startup read fails for another reason, such as HTTP 503, is also retained without a revision: `append_note` and `update_note` reject it until a later change refreshes it, and `create_note` rejects its path. A matching ID that returns not found is treated as a note deleted during startup.
+A note whose startup read fails for another reason, such as HTTP 503, is also retained without a revision: `append_note` and `update_note` reject it until a later change refreshes it, and `create_note` rejects its path. A matching ID that returns not found is also retained without a revision until a later change refreshes or removes it.
 
 ## Available operations
 
