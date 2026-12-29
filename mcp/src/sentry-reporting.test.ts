@@ -154,12 +154,9 @@ const normalizeString = (value: string): string =>
       'sentry_client=sentry.javascript.node%2F<version>',
     )
 
-const normalizeJson = (
-  value: unknown,
-  preserveFrameValues = false,
-): unknown => {
+const normalizeJson = (value: unknown, keepExternalFrames = false): unknown => {
   if (Array.isArray(value)) {
-    return value.map((nested) => normalizeJson(nested, preserveFrameValues))
+    return value.map((nested) => normalizeJson(nested, keepExternalFrames))
   }
   if (typeof value === 'string') return normalizeString(value)
   if (value === null || typeof value !== 'object') return value
@@ -168,7 +165,7 @@ const normalizeJson = (
     Object.entries(value).map(([key, nested]) => {
       const normalized =
         key === 'frames' && Array.isArray(nested)
-          ? preserveFrameValues
+          ? keepExternalFrames
             ? nested.map((frame) => normalizeJson(frame, true))
             : normalizeFrames(nested)
           : [
@@ -183,7 +180,7 @@ const normalizeJson = (
                 'colno',
               ].includes(key)
             ? `<${key}>`
-            : normalizeJson(nested, preserveFrameValues)
+            : normalizeJson(nested, keepExternalFrames)
       return [key, normalized]
     }),
   )
@@ -198,14 +195,14 @@ const parseEnvelope = (body: string): unknown[] =>
 const capturedOutput = (
   exitCode: number | null,
   requests: ReadonlyArray<SentryRequest>,
-  preserveFrameValues = false,
+  keepExternalFrames = false,
 ): unknown => ({
   exitCode,
   requests: requests.map(({ method, url, body }) => ({
     method,
     url: normalizeString(url),
     envelope: parseEnvelope(body).map((item) =>
-      normalizeJson(item, preserveFrameValues),
+      normalizeJson(item, keepExternalFrames),
     ),
   })),
 })
@@ -623,8 +620,8 @@ describe('Sentry reporting', { timeout: 20_000 }, () => {
         await import('./src/bootstrap.ts')
         const credentials = ['fictional-user', 'fictional-secret'].join(String.fromCharCode(58))
         const destination = new URL('https://' + credentials + '@fictional.invalid/db')
-        throw new Error('fictional exception detail\\n    at ' + destination.href, {
-          cause: new Error('fictional cause detail'),
+        throw new Error('fictional exception detail\\n    at ' + destination.href + ':12:3', {
+          cause: new Error('fictional cause detail\\n    at fictional cause function (fictional-cause-source:7:8)'),
         })
       `
       const exitCode = await runChild(script, receiver.dsn)
