@@ -5,11 +5,35 @@ import { DirectFileManipulator } from '../vendor-dist/direct-file-manipulator.mj
 
 const SYNC_PARAMETERS_DOCUMENT_ID = '_local/obsidian_livesync_sync_parameters'
 
+const normalizeDocumentIdPath = (filename: string): string => {
+  const pathParts = filename.split(':')
+  const path = pathParts.pop() ?? ''
+  const normalizedPath =
+    path
+      .replace(/([\\/])+/g, '/')
+      .replace(/(^\/+|\/+$)/g, '')
+      .replace(/[\u00a0\u202f]/g, ' ')
+      .normalize('NFC') || '/'
+
+  pathParts.push(normalizedPath)
+  return pathParts.join(':')
+}
+
+class ObsidianPathDirectFileManipulator extends DirectFileManipulator {
+  override path2id(filename: string, prefix?: string): Promise<string> {
+    return super.path2id(normalizeDocumentIdPath(filename), prefix)
+  }
+
+  override $$path2id(filename: string, prefix?: string): Promise<string> {
+    return super.$$path2id(normalizeDocumentIdPath(filename), prefix)
+  }
+}
+
 export const createLivesyncClient = (
   config: CouchDbConfig,
   options: { readonly requireExistingSalt?: boolean } = {},
 ): DirectFileManipulator => {
-  const dfm = new DirectFileManipulator({
+  const dfm = new ObsidianPathDirectFileManipulator({
     url: config.url,
     username: config.username,
     password: config.password,
