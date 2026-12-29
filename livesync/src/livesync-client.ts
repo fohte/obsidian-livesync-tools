@@ -1,15 +1,26 @@
 import type { CouchDbConfig } from '#config'
+import { normalizeDocumentIdPath } from '#path-normalizer'
 
 // eslint-disable-next-line no-restricted-imports -- the generated vendor bundle is external to the app build
 import { DirectFileManipulator } from '../vendor-dist/direct-file-manipulator.mjs'
 
 const SYNC_PARAMETERS_DOCUMENT_ID = '_local/obsidian_livesync_sync_parameters'
 
+class ObsidianPathDirectFileManipulator extends DirectFileManipulator {
+  override path2id(filename: string, prefix?: string): Promise<string> {
+    return super.path2id(normalizeDocumentIdPath(filename), prefix)
+  }
+
+  override $$path2id(filename: string, prefix?: string): Promise<string> {
+    return super.$$path2id(normalizeDocumentIdPath(filename), prefix)
+  }
+}
+
 export const createLivesyncClient = (
   config: CouchDbConfig,
   options: { readonly requireExistingSalt?: boolean } = {},
 ): DirectFileManipulator => {
-  const dfm = new DirectFileManipulator({
+  const dfm = new ObsidianPathDirectFileManipulator({
     url: config.url,
     username: config.username,
     password: config.password,

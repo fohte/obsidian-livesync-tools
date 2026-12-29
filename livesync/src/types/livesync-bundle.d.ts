@@ -38,7 +38,8 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
     // Resolves once the underlying PouchDB instance has connected; methods
     // like enumerateAllNormalDocs() throw if called before this resolves.
     readonly ready: { promise: Promise<void> }
-    path2id(path: string): Promise<string>
+    $$path2id(path: string, prefix?: string): Promise<string>
+    path2id(path: string, prefix?: string): Promise<string>
     get(
       path: string,
       metaOnly?: boolean,

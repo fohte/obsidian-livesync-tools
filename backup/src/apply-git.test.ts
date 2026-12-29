@@ -61,6 +61,51 @@ const createCheckout = (prefix: string) => {
 }
 
 describe('loadApplyChanges', () => {
+  it('emits deletions before additions within a same-commit rename', async () => {
+    const { checkoutPath, git, commit } = createCheckout(
+      'livesync-apply-space-rename-test-',
+    )
+    const oldPath = 'src/Example\u00a0Note.md'
+    const newPath = 'src/Example Note.md'
+
+    try {
+      git('init', '-b', 'main')
+      mkdirSync(join(checkoutPath, 'src'))
+      writeFileSync(join(checkoutPath, oldPath), 'same note')
+      git('add', 'src')
+      const from = commit('author@example.invalid', 'initial vault')
+
+      renameSync(join(checkoutPath, oldPath), join(checkoutPath, newPath))
+      git('add', '-A')
+      const renameCommit = commit('author@example.invalid', 'rename note')
+
+      const result = await loadApplyChanges({
+        checkoutPath,
+        from,
+        to: renameCommit,
+        vaultDir: 'src',
+        excludedAuthorEmail: 'backup-bot@example.invalid',
+      })
+
+      expect(await summarizeChanges(result._unsafeUnwrap())).toEqual([
+        {
+          commit: renameCommit.slice(0, 12),
+          path: 'Example\u00a0Note.md',
+          before: 'same note',
+          after: undefined,
+        },
+        {
+          commit: renameCommit.slice(0, 12),
+          path: 'Example Note.md',
+          before: undefined,
+          after: 'same note',
+        },
+      ])
+    } finally {
+      rmSync(checkoutPath, { recursive: true, force: true })
+    }
+  })
+
   it('emits rename as delete and add while skipping the excluded author', async () => {
     const { checkoutPath, git, commit } = createCheckout('livesync-apply-test-')
     const previousDifferentOwner =
@@ -105,29 +150,29 @@ describe('loadApplyChanges', () => {
         scoped: [
           {
             commit: renameCommit.slice(0, 12),
-            path: 'after.md',
-            before: undefined,
-            after: 'before',
-          },
-          {
-            commit: renameCommit.slice(0, 12),
             path: 'before.md',
             before: 'before',
             after: undefined,
+          },
+          {
+            commit: renameCommit.slice(0, 12),
+            path: 'after.md',
+            before: undefined,
+            after: 'before',
           },
         ],
         root: [
           {
             commit: renameCommit.slice(0, 12),
-            path: 'src/after.md',
-            before: undefined,
-            after: 'before',
-          },
-          {
-            commit: renameCommit.slice(0, 12),
             path: 'src/before.md',
             before: 'before',
             after: undefined,
+          },
+          {
+            commit: renameCommit.slice(0, 12),
+            path: 'src/after.md',
+            before: undefined,
+            after: 'before',
           },
         ],
       })

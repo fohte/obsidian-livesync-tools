@@ -27,6 +27,24 @@ describe('ExcludeFilter path rules', () => {
   ])('keeps %s', (path) => {
     expect(filter.isPathExcluded(path)).toBe(false)
   })
+
+  it('excludes a path when its normalized form matches a configured glob', () => {
+    const filter = new ExcludeFilter({
+      paths: ['Private Example/**'],
+      secretPatterns: [],
+    })
+
+    expect(filter.isPathExcluded('Private\u00a0Example/Note.md')).toBe(true)
+  })
+
+  it('excludes a path when its raw form matches a configured glob', () => {
+    const filter = new ExcludeFilter({
+      paths: ['Private\u00a0Example/**'],
+      secretPatterns: [],
+    })
+
+    expect(filter.isPathExcluded('Private\u00a0Example/Note.md')).toBe(true)
+  })
 })
 
 describe('ExcludeFilter content scan', () => {
