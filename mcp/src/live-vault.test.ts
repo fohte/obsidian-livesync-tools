@@ -277,6 +277,14 @@ describe('LiveVaultIndex', () => {
 
   it.each([
     {
+      name: 'no notes have no mismatch events and keep writes enabled',
+      files: [],
+      readFailures: [],
+      otherDocuments: [],
+      expectedCanWrite: true,
+      expectedErrors: [],
+    },
+    {
       name: 'all notes mismatch',
       files: [
         {
@@ -384,7 +392,7 @@ describe('LiveVaultIndex', () => {
       ],
     },
     {
-      name: 'a temporary read failure is excluded from a tied count',
+      name: 'a temporary failure and another document are excluded from a tied count',
       files: [
         {
           _id: 'stored-mismatch',
@@ -394,6 +402,52 @@ describe('LiveVaultIndex', () => {
         },
         {
           _id: 'stored-temporary',
+          path: 'journal/temporary.md',
+          type: 'plain',
+          data: ['A note with a temporary read failure.'],
+        },
+        {
+          _id: 'stored-present',
+          path: 'journal/present.md',
+          type: 'plain',
+          data: ['The derived id reads another document.'],
+        },
+        {
+          path: 'journal/matching.md',
+          type: 'plain',
+          data: ['A matching note.'],
+        },
+      ],
+      readFailures: [
+        { path: 'journal/mismatch.md', status: 404 },
+        { path: 'journal/temporary.md', status: 503 },
+      ],
+      otherDocuments: [
+        {
+          path: 'journal/present.md',
+          documentPath: 'journal/other-document.md',
+        },
+      ],
+      expectedCanWrite: false,
+      expectedErrors: [
+        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        [
+          'mcp_livesync_settings_mismatch',
+          { kind: 'document_id_mismatch', count: 1 },
+        ],
+      ],
+    },
+    {
+      name: 'a matching ID counts as a match after a temporary read failure',
+      files: [
+        {
+          _id: 'stored-mismatch',
+          path: 'journal/mismatch.md',
+          type: 'plain',
+          data: ['A mismatched note.'],
+        },
+        {
+          _id: 'derived-journal/temporary.md',
           path: 'journal/temporary.md',
           type: 'plain',
           data: ['A note with a temporary read failure.'],
@@ -409,13 +463,10 @@ describe('LiveVaultIndex', () => {
         { path: 'journal/temporary.md', status: 503 },
       ],
       otherDocuments: [],
-      expectedCanWrite: false,
+      expectedCanWrite: true,
       expectedErrors: [
         ['mcp_index_initial_refresh_failed', { kind: 'error' }],
-        [
-          'mcp_livesync_settings_mismatch',
-          { kind: 'document_id_mismatch', count: 1 },
-        ],
+        ['mcp_document_id_mismatch', { count: 1 }],
       ],
     },
     {
