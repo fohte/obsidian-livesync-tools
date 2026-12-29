@@ -1,23 +1,10 @@
 import type { CouchDbConfig } from '#config'
+import { normalizeDocumentIdPath } from '#path-normalizer'
 
 // eslint-disable-next-line no-restricted-imports -- the generated vendor bundle is external to the app build
 import { DirectFileManipulator } from '../vendor-dist/direct-file-manipulator.mjs'
 
 const SYNC_PARAMETERS_DOCUMENT_ID = '_local/obsidian_livesync_sync_parameters'
-
-const normalizeDocumentIdPath = (filename: string): string => {
-  const pathParts = filename.split(':')
-  const path = pathParts.pop() ?? ''
-  const normalizedPath =
-    path
-      .replace(/([\\/])+/g, '/')
-      .replace(/(^\/+|\/+$)/g, '')
-      .replace(/[\u00a0\u202f]/g, ' ')
-      .normalize('NFC') || '/'
-
-  pathParts.push(normalizedPath)
-  return pathParts.join(':')
-}
 
 class ObsidianPathDirectFileManipulator extends DirectFileManipulator {
   override path2id(filename: string, prefix?: string): Promise<string> {

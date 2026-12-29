@@ -1,5 +1,7 @@
 import { minimatch } from 'minimatch'
 
+import { normalizeDocumentIdPath } from '#path-normalizer'
+
 const DEFAULT_EXCLUDE_GLOBS: readonly string[] = [
   '.obsidian/plugins/obsidian-livesync/data.json',
   '.trash/**',
@@ -29,8 +31,11 @@ export class ExcludeFilter {
 
   /** Returns true if the path is excluded by path-based rules. */
   isPathExcluded(path: string): boolean {
-    return this.pathGlobs.some((glob) =>
-      minimatch(path, glob, { dot: true, matchBase: false }),
+    const normalizedPath = normalizeDocumentIdPath(path)
+    return this.pathGlobs.some(
+      (glob) =>
+        minimatch(path, glob, { dot: true, matchBase: false }) ||
+        minimatch(normalizedPath, glob, { dot: true, matchBase: false }),
     )
   }
 

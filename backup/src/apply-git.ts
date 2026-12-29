@@ -222,6 +222,7 @@ export const loadApplyChanges = async (
     const namesText = text(namesOutput)
     if (namesText.isErr()) return err(namesText.error)
     const tokens = namesText.value.split('\0').filter(Boolean)
+    const commitChanges: ApplyFileChange[] = []
 
     for (let index = 0; index < tokens.length;) {
       const status = tokens[index]
@@ -258,13 +259,18 @@ export const loadApplyChanges = async (
         after = result.value
       }
 
-      changes.push({
+      commitChanges.push({
         commit: commit.slice(0, 12),
         path,
         before,
         after,
       })
     }
+
+    changes.push(
+      ...commitChanges.filter((change) => change.after === undefined),
+      ...commitChanges.filter((change) => change.after !== undefined),
+    )
   }
   return ok(changes)
 }
