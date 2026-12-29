@@ -3,7 +3,9 @@ import {
   redactEvent,
 } from '@fohte/service-kit/observability'
 
-const integrationsWithoutUnloggedContext = new Set([
+import { SAFE_LOGGER_TAG } from '#logger'
+
+const integrationsAddingUnloggedContext = new Set([
   'RequestData',
   'ContextLines',
   'LocalVariablesAsync',
@@ -20,15 +22,21 @@ export const createMcpObservabilityOptions = (): InitObservabilityOptions => ({
     integrations: (integrations) =>
       integrations.filter(
         (integration) =>
-          !integrationsWithoutUnloggedContext.has(integration.name),
+          !integrationsAddingUnloggedContext.has(integration.name),
       ),
     beforeBreadcrumb: () => null,
     beforeSend: (event) => {
-      if (event.tags?.['safe_logger'] === 'true') return redactEvent(event)
+      if (event.tags?.[SAFE_LOGGER_TAG.key] === SAFE_LOGGER_TAG.value) {
+        return redactEvent(event)
+      }
 
       const safeEvent = { ...event }
       delete safeEvent.message
       delete safeEvent.logentry
+      delete safeEvent.extra
+      if (event.extra?.['unhandledPromiseRejection'] === true) {
+        safeEvent.extra = { unhandledPromiseRejection: true }
+      }
       const exception = event.exception
       if (exception?.values !== undefined) {
         safeEvent.exception = {
