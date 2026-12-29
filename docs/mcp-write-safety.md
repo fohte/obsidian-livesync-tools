@@ -8,6 +8,8 @@ The server does not authenticate callers or enforce human approval. ChatGPT's de
 
 For each enumerated Markdown note, startup compares its document ID with the ID derived from its path and attempts to read the derived ID. A differing ID counts as a mismatch only when that read returns not found. Matching IDs count as matches; temporary read failures and reads of another document count as neither. Write tools are disabled when, across all Markdown notes or among notes whose paths contain uppercase letters, at least one note is mismatched and mismatches are at least as common as matches. The server logs `mcp_livesync_settings_mismatch` with the mismatch count in this case. Otherwise, it logs `mcp_document_id_mismatch` with the count and keeps write tools available. An individually mismatched note can still reject writes, while other notes remain writable.
 
+A note whose path cannot be resolved to an ID is skipped during startup and logged as `mcp_index_initial_id_failed`, so the startup index does not contain it.
+
 When `MCP_WRITE_ENABLED=true` but write tools are unavailable, the server logs `mcp_writes_disabled` at error level on startup and every hour. The `reason` is `settings_mismatch` when the LiveSync settings mismatch, or `snapshot_url_missing` when `MCP_SNAPSHOT_URL` is not configured. `settings_mismatch` takes precedence when both apply. The server does not emit this event when `MCP_WRITE_ENABLED` is not `true`.
 
 To restore writing after a settings mismatch, set `LIVESYNC_OBFUSCATE_PASSPHRASE` and `LIVESYNC_FILENAME_CASE_SENSITIVE` to the vault's settings, then restart the container. If `MCP_SNAPSHOT_URL` is missing, configure it with a valid HTTP or HTTPS URL and restart the server.
