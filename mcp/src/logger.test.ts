@@ -210,8 +210,124 @@ describe('SafeLogger', () => {
 })
 
 describe('classifyErrorKind', () => {
-  it('classifies recognized names, nested markers, and HTTP statuses', () => {
-    const outerStatusWithInnerKind = Object.assign(
+  afterEach(() => {
+    vi.useRealTimers()
+    writerState.ready = Promise.resolve()
+    writerState.putResult = false
+  })
+
+  it.each([
+    { name: 'aborterror', expected: 'aborterror' },
+    { name: 'configerror', expected: 'configerror' },
+    { name: 'networkerror', expected: 'networkerror' },
+    { name: 'not_found', expected: 'not_found' },
+    { name: 'rangeerror', expected: 'rangeerror' },
+    { name: 'timeout', expected: 'timeout' },
+    { name: 'timeouterror', expected: 'timeouterror' },
+    { name: 'typeerror', expected: 'typeerror' },
+    { name: 'unauthorized', expected: 'unauthorized' },
+  ])('keeps the recognized name $name', ({ name, expected }) => {
+    const cause = Object.assign(new Error('synthetic cause'), { name })
+
+    expect(classifyErrorKind(cause)).toEqual(expected)
+  })
+
+  it.each([
+    {
+      name: 'LivesyncReadyTimeoutError',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'LivesyncReadyTimeoutError',
+      }),
+      expected: 'timeouterror',
+    },
+    {
+      name: 'LivesyncWriteRejectedError',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'LivesyncWriteRejectedError',
+      }),
+      expected: 'write_rejected',
+    },
+    {
+      name: 'FetchError with system type',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'FetchError',
+        type: 'system',
+      }),
+      expected: 'networkerror',
+    },
+    {
+      name: 'FetchError with another type and HTTP status',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'FetchError',
+        type: 'invalid-json',
+        status: 503,
+      }),
+      expected: 'http_503',
+    },
+    {
+      name: 'unknown name with HTTP status',
+      cause: { name: 'unknown-name', status: 503 },
+      expected: 'http_503',
+    },
+    {
+      name: 'HTTP status on a plain object',
+      cause: { status: 503 },
+      expected: 'http_503',
+    },
+    {
+      name: 'minimum HTTP status',
+      cause: Object.assign(new Error('synthetic cause'), { status: 400 }),
+      expected: 'http_400',
+    },
+    {
+      name: 'maximum HTTP status',
+      cause: { status: 599 },
+      expected: 'http_599',
+    },
+    {
+      name: 'status below HTTP errors',
+      cause: { status: 399 },
+      expected: 'unknown',
+    },
+    {
+      name: 'status above HTTP errors',
+      cause: { status: 600 },
+      expected: 'unknown',
+    },
+    {
+      name: 'fractional status',
+      cause: { status: 503.5 },
+      expected: 'unknown',
+    },
+    { name: 'string status', cause: { status: '503' }, expected: 'unknown' },
+    {
+      name: 'unknown Error name',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'unknown-name',
+      }),
+      expected: 'error',
+    },
+    {
+      name: 'unknown plain object name',
+      cause: { name: 'unknown-name' },
+      expected: 'unknown',
+    },
+    {
+      name: 'Error fallback',
+      cause: new Error('synthetic cause'),
+      expected: 'error',
+    },
+    {
+      name: 'non-Error fallback',
+      cause: 'synthetic failure',
+      expected: 'unknown',
+    },
+  ])('classifies $name', ({ cause, expected }) => {
+    expect(classifyErrorKind(cause)).toEqual(expected)
+  })
+
+  it('prefers a recognized cause kind over an outer HTTP status', () => {
+    const cause = Object.assign(
       new Error('synthetic wrapper', {
         cause: Object.assign(new Error('synthetic cause'), {
           name: 'typeerror',
@@ -219,77 +335,19 @@ describe('classifyErrorKind', () => {
       }),
       { status: 503 },
     )
-    const outerStatusWithInnerStatus = Object.assign(
+
+    expect(classifyErrorKind(cause)).toEqual('typeerror')
+  })
+
+  it('uses the first valid HTTP status in a cause chain', () => {
+    const cause = Object.assign(
       new Error('synthetic wrapper', {
         cause: Object.assign(new Error('synthetic cause'), { status: 404 }),
       }),
       { status: 503 },
     )
-    const knownNames = [
-      'aborterror',
-      'configerror',
-      'networkerror',
-      'not_found',
-      'rangeerror',
-      'timeout',
-      'timeouterror',
-      'typeerror',
-      'unauthorized',
-    ]
-    const values = [
-      ...knownNames.map((name) =>
-        Object.assign(new Error('synthetic cause'), { name }),
-      ),
-      Object.assign(new Error('synthetic cause'), {
-        name: 'LivesyncReadyTimeoutError',
-      }),
-      Object.assign(new Error('synthetic cause'), {
-        name: 'LivesyncWriteRejectedError',
-      }),
-      Object.assign(new Error('synthetic cause'), {
-        name: 'FetchError',
-        type: 'system',
-      }),
-      Object.assign(new Error('synthetic cause'), {
-        name: 'FetchError',
-        type: 'invalid-json',
-        status: 503,
-      }),
-      { error: 'unknown-name', status: 503 },
-      Object.assign(new Error('synthetic cause'), { status: 400 }),
-      { status: 599 },
-      { status: 399 },
-      { status: 600 },
-      { status: 503.5 },
-      { status: '503' },
-      Object.assign(new Error('synthetic cause'), { name: 'unknown-name' }),
-      { name: 'unknown-name' },
-      new Error('synthetic cause'),
-      'synthetic failure',
-      outerStatusWithInnerKind,
-      outerStatusWithInnerStatus,
-    ]
 
-    expect(values.map(classifyErrorKind)).toEqual([
-      ...knownNames,
-      'timeouterror',
-      'write_rejected',
-      'networkerror',
-      'http_503',
-      'http_503',
-      'http_400',
-      'http_599',
-      'unknown',
-      'unknown',
-      'unknown',
-      'unknown',
-      'error',
-      'unknown',
-      'error',
-      'unknown',
-      'typeerror',
-      'http_503',
-    ])
+    expect(classifyErrorKind(cause)).toEqual('http_503')
   })
 
   it('stops when causes form a cycle', () => {
@@ -323,8 +381,6 @@ describe('classifyErrorKind', () => {
       () => 'ok',
       (error) => classifyErrorKind(error),
     )
-    vi.useRealTimers()
-
     const output = () => [writeKind, timeoutKind]
     expect(output()).toEqual(['write_rejected', 'timeouterror'])
   })

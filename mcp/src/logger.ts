@@ -35,7 +35,6 @@ export class SafeLogger {
 const knownErrorKinds = new Set([
   'aborterror',
   'configerror',
-  'error',
   'networkerror',
   'not_found',
   'rangeerror',
@@ -58,7 +57,7 @@ const getKind = (value: Record<string, unknown>): string | undefined => {
   const name = value['name']
   if (typeof name === 'string') {
     const normalizedName = name.toLowerCase()
-    if (normalizedName !== 'error' && knownErrorKinds.has(normalizedName)) {
+    if (knownErrorKinds.has(normalizedName)) {
       return normalizedName
     }
     if (normalizedName === 'livesyncreadytimeouterror') return 'timeouterror'

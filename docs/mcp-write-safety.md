@@ -46,6 +46,7 @@ Backend failure logs classify an error by checking the error and its `cause` cha
 - `networkerror` also identifies a `FetchError` whose type is `system`, which covers connection failures and interrupted responses.
 - `write_rejected` means LiveSync returned `false` for a write. During chunked writes, LiveSync can return `false` after a chunk save fails, so a network failure in that phase can also be logged as `write_rejected`.
 - `http_400` through `http_599` identify a valid HTTP status when no recognized kind appears anywhere in the cause chain.
+- `revision_missing` means the post-write read succeeded but returned no revision. It appears on `mcp_write_revision_read_failed`.
 - `error` means the outer value is an `Error` without a recognized kind or valid status. `unknown` means it is not an `Error`.
 
 These kinds appear on backend failure events such as `mcp_write_backend_failed`, `mcp_write_revision_read_failed`, and LiveSync index failure events. They do not change the event name or whether a failure is logged.
