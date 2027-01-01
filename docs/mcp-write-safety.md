@@ -32,13 +32,22 @@ An edit defaults to literal exact matching and must match exactly once in the bo
 
 The server reads the raw note and revision again before each write. A supplied revision that differs from the current revision is rejected. Writes pass through one in-process serial queue, and LiveSync applies an MVCC revision guard to the final write.
 
-Before overwriting a note, the server posts `{ "stage": "before", "path": "...", "rev": "..." }` to `MCP_SNAPSHOT_URL`, where `rev` is the revision being overwritten, and waits up to 120 seconds for a successful response. A failure, queue-full response, or timeout aborts the write. After a successful write, the server requests `{ "stage": "after", "path": "..." }` best-effort. An after-snapshot failure is logged and included in the successful tool result as `afterSnapshot: "failed"`; a successful after snapshot returns `afterSnapshot: "succeeded"`.
+Before overwriting a note, the server posts `{ "stage": "before", "path": "...", "rev": "..." }` to `MCP_SNAPSHOT_URL`, where `rev` is the revision being overwritten, and waits for a successful response within the write's [time limit](#time-limit-and-retries). A failure, queue-full response, or timeout aborts the write. After a successful write, the server requests `{ "stage": "after", "path": "..." }` best-effort and returns the result without waiting for it. The next write does not wait for it either. The request is given up after 120 seconds. An after-snapshot failure is logged as `mcp_after_snapshot_failed` and does not appear in the tool result.
 
 The backup daemon answers at once, without running a backup, when its last successful backup holds that revision of that path. Otherwise, including when no backup has succeeded since the daemon started, it runs a backup before answering. `create_note` for a note with no existing content sends no before request, because nothing is overwritten. If a note appears at that path before the put, the write is rejected as a revision conflict.
 
 The before snapshot can take time. If the note changes while the server waits for that snapshot, LiveSync rejects the put as a revision conflict. The server leaves the note and index unchanged, skips the after snapshot, and logs `mcp_write_revision_conflict` at info level. Fetch the note again to get its latest revision, then retry the write.
 
 A before request that runs a backup also commits the external vault edits that are present at that time. If the vault is unchanged since the last successful backup, the run succeeds without a new commit and without checking the repository, because that backup already pushed the current state. Otherwise it reads only the changed notes, unless the [backup daemon has to rewrite the whole vault](../README.md#run-continuously). The after snapshot records the MCP change. Its commit can also contain edits to other notes made since the previous backup. To undo an incorrect write, revert only that note's change in the GitHub backup and apply it to CouchDB through the normal recovery process. The confirmation dialog can be remembered within a ChatGPT conversation; the revision, path, secret, and snapshot checks continue to apply to later writes.
+
+## Time limit and retries
+
+A gateway in front of this server can cut a tool call off before a write finishes, so each write has 50 seconds, including the time it waits in the queue. Any tool-call timeout in front of the server must be longer than that. If a write has not finished by then, the server answers at once and logs `mcp_write_deadline_exceeded`:
+
+- If the write has not started saving (`kind: "before_put"`), it is cancelled and the error says that no changes were made. A pending before request is aborted, the cancelled write never saves the note, and the writes behind it do not wait for it.
+- If saving has started (`kind: "after_put"`), the error says that it is unknown whether the note was saved. The save is not interrupted, and the writes behind it wait until it finishes.
+
+A client that disconnects does not stop its write. Before retrying a call that timed out, fetch the note and check whether the change is already there. If it is not, retry with the latest revision. Retrying with the old revision, or creating the same path again, is rejected once the first call has saved the note.
 
 ## Backend failure kinds
 

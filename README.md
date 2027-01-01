@@ -183,7 +183,9 @@ If startup detects a LiveSync settings mismatch, write tools are not registered,
 
 ### Write safety and recovery
 
-Every write that overwrites a note waits for a successful before snapshot before changing CouchDB. The backup daemon answers at once when the revision being overwritten is already in its last successful backup. `create_note` for a note with no existing content requests no before snapshot. A before snapshot failure or 120-second timeout aborts the write. The after snapshot is best-effort; its failure is logged and returned in the successful tool result as `afterSnapshot: "failed"`. Revision mismatches are refused. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
+Every write that overwrites a note waits for a successful before snapshot before changing CouchDB. The backup daemon answers at once when the revision being overwritten is already in its last successful backup. `create_note` for a note with no existing content requests no before snapshot. A before snapshot failure or timeout aborts the write. The after snapshot is best-effort: the server does not wait for it, and its failure is only logged. Revision mismatches are refused.
+
+A write that has not finished after 50 seconds, including queueing, returns an error that says either that no changes were made or that it is unknown whether the note was saved. Before retrying a call that timed out, fetch the note and check whether the change is already there. See the [MCP write safety policy](docs/mcp-write-safety.md) for details and recovery guidance.
 
 ## Development
 

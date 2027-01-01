@@ -17,6 +17,8 @@ export type NoteWriteErrorCode =
   | 'before_snapshot_failed'
   | 'after_snapshot_failed'
   | 'write_rejected'
+  | 'write_timed_out'
+  | 'write_outcome_unknown'
   | 'backend_failed'
 
 export class NoteWriterError extends Error {

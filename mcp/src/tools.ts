@@ -19,17 +19,19 @@ const writeOutputSchema = {
   path: z.string(),
   rev: z.string().optional(),
   replacements: z.array(z.number().int().nonnegative()),
-  afterSnapshot: z.enum(['succeeded', 'failed']).optional(),
 }
+
+const retryAfterTimeoutGuidance =
+  'If you are retrying a call that timed out, fetch the note and check whether your change is already there; if it is not, retry with the latest revision.'
 
 const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
   ['invalid_path', 'Invalid note path.'],
   ['excluded_path', 'Note path is excluded.'],
   ['note_missing', 'Note does not exist.'],
-  ['note_exists', 'Note already exists.'],
+  ['note_exists', `Note already exists. ${retryAfterTimeoutGuidance}`],
   [
     'revision_conflict',
-    'Revision conflict. Fetch the latest note revision and retry.',
+    `Revision conflict. Fetch the latest note revision and retry. ${retryAfterTimeoutGuidance}`,
   ],
   [
     'revision_unavailable',
@@ -55,6 +57,11 @@ const publicWriteErrors = new Map<NoteWriteErrorCode, string>([
     'Before-write snapshot failed; no changes were made.',
   ],
   ['write_rejected', 'LiveSync rejected the write.'],
+  ['write_timed_out', 'Note write timed out; no changes were made.'],
+  [
+    'write_outcome_unknown',
+    'Note write timed out and it is unknown whether the note was saved. Fetch the note and check for your change before retrying.',
+  ],
 ])
 
 const publicWriteErrorMessage = (error: Error): string =>
@@ -179,7 +186,6 @@ export const createMcpServer = (
             path: value.path,
             ...(value.rev === undefined ? {} : { rev: value.rev }),
             replacements: value.replacements,
-            afterSnapshot: value.afterSnapshot,
           }),
         (error) => ({
           content: [
