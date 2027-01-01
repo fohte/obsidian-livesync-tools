@@ -114,7 +114,7 @@ const hasSecret = (filter: ExcludeFilter, content: string): boolean =>
 const cancelledError = (): Error =>
   noteWriteError('write_timed_out', 'write timed out before saving')
 
-// A call keeps TypeScript from narrowing \`aborted\` across an \`await\`.
+// A call keeps TypeScript from narrowing `aborted` across an `await`.
 const isCancelled = ({ cancel }: WriteAttempt): boolean => cancel.aborted
 
 export class NoteWriter {

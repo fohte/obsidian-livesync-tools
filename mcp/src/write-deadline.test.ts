@@ -87,6 +87,8 @@ describe('NoteWriter deadline', () => {
     await vi.advanceTimersByTimeAsync(1)
     const outcomes = await Promise.all(writes)
     const following = writer.write(create('Following'))
+    await vi.advanceTimersByTimeAsync(0)
+    const notesBeforeRelease = savedNotes(backend)
     backend.release()
     const followingOutcome = outcome(await following)
     await vi.runAllTimersAsync()
@@ -94,6 +96,7 @@ describe('NoteWriter deadline', () => {
     const output = () => ({
       settledBeforeDeadline,
       outcomes,
+      notesBeforeRelease,
       followingOutcome,
       notes: savedNotes(backend),
       events,
@@ -102,6 +105,7 @@ describe('NoteWriter deadline', () => {
     expect(output()).toEqual({
       settledBeforeDeadline: 0,
       outcomes: ['write_outcome_unknown', 'write_timed_out'],
+      notesBeforeRelease: {},
       followingOutcome: 'saved',
       notes: { 'Notes/Slow.md': 'Slow', 'Notes/Following.md': 'Following' },
       events: [

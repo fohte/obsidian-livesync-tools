@@ -42,7 +42,7 @@ A before request that runs a backup also commits the external vault edits that a
 
 ## Time limit and retries
 
-An MCP gateway can cut a tool call off before a write finishes (Cloudflare MCP server portals do so at 60 seconds), so each write has 50 seconds, including the time it waits in the queue. If it has not finished by then, the server answers at once and logs `mcp_write_deadline_exceeded`:
+A gateway in front of this server can cut a tool call off before a write finishes, so each write has 50 seconds, including the time it waits in the queue. Any tool-call timeout in front of the server must be longer than that. If it has not finished by then, the server answers at once and logs `mcp_write_deadline_exceeded`:
 
 - If the write has not started saving (`kind: "before_put"`), it is cancelled and the error says that no changes were made. A pending before request is aborted, the cancelled write never saves the note, and the writes behind it do not wait for it.
 - If saving has started (`kind: "after_put"`), the error says that it is unknown whether the note was saved. The save is not interrupted, and the writes behind it wait until it finishes.
