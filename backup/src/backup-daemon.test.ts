@@ -14,7 +14,12 @@ import type { VaultFetcher, VaultNote } from 'livesync/vault-fetcher'
 import { err, ok, okAsync, type Result } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type BackupDependencies, type BackupResult, runBackup } from '#backup'
+import {
+  type BackupDependencies,
+  type BackupResult,
+  type BackupStateStore,
+  runBackup,
+} from '#backup'
 import {
   BackupDaemon,
   type BackupDaemonDependencies,
@@ -71,6 +76,7 @@ const createDaemon = (
     debounceMs?: number
     maxWaitMs?: number
     capture?: (e: unknown) => void
+    stateStore?: BackupStateStore
   } = {},
 ): BackupDaemon =>
   new BackupDaemon({
@@ -80,6 +86,7 @@ const createDaemon = (
     logger,
     debounceMs: options.debounceMs ?? 5_000,
     maxWaitMs: options.maxWaitMs ?? 30_000,
+    ...(options.stateStore && { stateStore: options.stateStore }),
   })
 
 const deferred = (): { promise: Promise<void>; resolve: () => void } => {
@@ -97,24 +104,29 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
 
 const createGatedDaemon = (
   followUpResult: Result<BackupResult, unknown> = ok(backupResult),
+  stateStore?: BackupStateStore,
 ) => {
   const runCalls: { at: number; requests: readonly SnapshotRequest[] }[] = []
   const initialRun = deferred()
   const followUpRun = deferred()
   const initialStarted = deferred()
   const followUpStarted = deferred()
-  const daemon = createDaemon(new StubMonitor(), async (requests) => {
-    runCalls.push({ at: Date.now(), requests })
-    if (runCalls.length === 1) {
-      initialStarted.resolve()
-      await initialRun.promise
-    }
-    if (runCalls.length === 2) {
-      followUpStarted.resolve()
-      await followUpRun.promise
-    }
-    return runCalls.length === 2 ? followUpResult : ok(backupResult)
-  })
+  const daemon = createDaemon(
+    new StubMonitor(),
+    async (requests) => {
+      runCalls.push({ at: Date.now(), requests })
+      if (runCalls.length === 1) {
+        initialStarted.resolve()
+        await initialRun.promise
+      }
+      if (runCalls.length === 2) {
+        followUpStarted.resolve()
+        await followUpRun.promise
+      }
+      return runCalls.length === 2 ? followUpResult : ok(backupResult)
+    },
+    { ...(stateStore && { stateStore }) },
+  )
   return {
     daemon,
     runCalls,
@@ -568,6 +580,94 @@ describe('BackupDaemon', () => {
     }
     expectOutput(actual, expected)
   })
+})
+
+describe('BackupDaemon before-write snapshots', () => {
+  const backedUp: BackupStateStore = {
+    last: {
+      vaultTree: 'tree',
+      notes: new Map([['notes/kept.md', { id: 'kept', rev: '1-kept' }]]),
+    },
+  }
+  const request: SnapshotRequest = {
+    stage: 'before',
+    path: '/notes/kept.md',
+    rev: '1-kept',
+  }
+
+  it('answers at once for a backed-up revision while a backup runs and the queue is full', async () => {
+    const gated = createGatedDaemon(ok(backupResult), backedUp)
+    const startup = gated.daemon.start()
+    await gated.initialStarted
+    const waiting = Array.from({ length: 100 }, () =>
+      gated.daemon.requestSnapshot({ stage: 'after', path: 'notes/kept.md' }),
+    )
+    const result = await gated.daemon.requestSnapshot(request)
+    const runsWhenAnswered = gated.runCalls.length
+    gated.releaseInitialRun()
+    await startup
+    gated.releaseFollowUpRun()
+    await Promise.all(waiting)
+    await gated.daemon.stop()
+
+    expectOutput(
+      { result, runsWhenAnswered },
+      { result: ok(undefined), runsWhenAnswered: 1 },
+    )
+  })
+
+  it.each<{
+    name: string
+    request: SnapshotRequest
+    stateStore: BackupStateStore
+  }>([
+    {
+      name: 'another revision',
+      request: { ...request, rev: '2-kept' },
+      stateStore: backedUp,
+    },
+    {
+      name: 'a path that is not backed up',
+      request: { ...request, path: 'notes/new.md' },
+      stateStore: backedUp,
+    },
+    { name: 'no backup yet', request, stateStore: {} },
+    {
+      name: 'no revision',
+      request: { stage: 'before', path: 'notes/kept.md' },
+      stateStore: backedUp,
+    },
+    {
+      name: 'an after snapshot',
+      request: { ...request, stage: 'after' },
+      stateStore: backedUp,
+    },
+  ])(
+    'waits for a backup and reports its failure for $name',
+    async ({ request, stateStore }) => {
+      const failure = err(new Error('backup failed'))
+      const gated = createGatedDaemon(failure, stateStore)
+      const startup = gated.daemon.start()
+      await gated.initialStarted
+      gated.releaseInitialRun()
+      await startup
+      let settled = false
+      const pending = gated.daemon.requestSnapshot(request).then((result) => {
+        settled = true
+        return result
+      })
+      await gated.followUpStarted
+      const settledWhileRunning = settled
+      gated.releaseFollowUpRun()
+      const result = await pending
+      await gated.daemon.stop()
+
+      expectOutput(
+        { settledWhileRunning, result },
+        { settledWhileRunning: false, result: failure },
+      )
+    },
+  )
 })
 
 describe('CouchDbChangesMonitor', () => {

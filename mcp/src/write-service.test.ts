@@ -67,17 +67,12 @@ describe('NoteWriter', () => {
         {
           url: 'http://backup.example.invalid/snapshots',
           method: 'POST',
-          body: { stage: 'before', path: 'Notes/Entry.md' },
-        },
-        {
-          url: 'http://backup.example.invalid/snapshots',
-          method: 'POST',
           body: { stage: 'after', path: 'Notes/Entry.md' },
         },
         {
           url: 'http://backup.example.invalid/snapshots',
           method: 'POST',
-          body: { stage: 'before', path: 'Notes/Entry.md' },
+          body: { stage: 'before', path: 'Notes/Entry.md', rev: '1-test' },
         },
         {
           url: 'http://backup.example.invalid/snapshots',
@@ -660,8 +655,99 @@ describe('NoteWriter', () => {
     ])
   })
 
+  it('refuses to overwrite a note created while a create was in progress', async () => {
+    class ConcurrentCreateBackend extends MemoryBackend {
+      override async read(path: string) {
+        const state = await super.read(path)
+        this.files.set(path, {
+          content: Buffer.from('created elsewhere'),
+          rev: '1-other',
+        })
+        return state
+      }
+
+      // NoteWriter recognizes a conflict by the error name and operation.
+      override async put(
+        path: string,
+        content: Buffer,
+        expectedRevision: string | undefined,
+      ) {
+        const result = await super.put(path, content, expectedRevision)
+        return result.mapErr((error) =>
+          Object.assign(error, {
+            name: 'LivesyncRevisionConflictError',
+            operation: 'write',
+          }),
+        )
+      }
+    }
+    const backend = new ConcurrentCreateBackend()
+    const fetcher = vi.fn<typeof fetch>(async () => snapshotResponse())
+    const { writer } = createWriter(backend, defaultExclude, fetcher)
+    const result = await writer.write({
+      kind: 'create',
+      path: 'Notes/Entry.md',
+      content: 'new note',
+    })
+
+    const output = () => ({
+      errorCode:
+        result.isErr() && result.error instanceof NoteWriterError
+          ? result.error.code
+          : undefined,
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
+      snapshots: fetcher.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      errorCode: 'revision_conflict',
+      saved: 'created elsewhere',
+      snapshots: 0,
+    })
+  })
+
+  it('does not write until the before snapshot succeeds', async () => {
+    const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('original'),
+      rev: '1-test',
+    })
+    let respond: (response: Response) => void = () => undefined
+    let requested: () => void = () => undefined
+    const beforeRequested = new Promise<void>((resolve) => {
+      requested = resolve
+    })
+    let calls = 0
+    const { writer } = createWriter(backend, defaultExclude, () => {
+      calls += 1
+      if (calls > 1) return Promise.resolve(snapshotResponse())
+      requested()
+      return new Promise<Response>((resolve) => {
+        respond = resolve
+      })
+    })
+    const writing = writer.write({
+      kind: 'update_content',
+      path: 'Notes/Entry.md',
+      rev: '1-test',
+      content: 'replacement',
+    })
+    await beforeRequested
+    const writesWhileWaiting = backend.writes
+    respond(snapshotResponse())
+    await writing
+
+    const output = () => ({ writesWhileWaiting, writes: backend.writes })
+
+    expect(output()).toEqual({ writesWhileWaiting: 0, writes: 1 })
+  })
+
   it('aborts before writing when the before snapshot fails', async () => {
     const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('original'),
+      rev: '1-test',
+    })
     const { writer } = createWriter(
       backend,
       defaultExclude,
@@ -671,26 +757,31 @@ describe('NoteWriter', () => {
         }),
     )
     const result = await writer.write({
-      kind: 'create',
+      kind: 'update_content',
       path: 'Notes/Entry.md',
-      content: 'new note',
+      rev: '1-test',
+      content: 'replacement',
     })
 
     const output = () => ({
       error: result.isErr() ? result.error.message : undefined,
       writes: backend.writes,
-      exists: backend.files.has('Notes/Entry.md'),
+      saved: backend.files.get('Notes/Entry.md')?.content.toString('utf8'),
     })
 
     expect(output()).toEqual({
       error: 'before snapshot failed',
       writes: 0,
-      exists: false,
+      saved: 'original',
     })
   })
 
   it('aborts when the before snapshot request times out', async () => {
     const backend = new MemoryBackend()
+    backend.files.set('Notes/Entry.md', {
+      content: Buffer.from('original'),
+      rev: '1-test',
+    })
     const fetcher: typeof fetch = (_input, init) =>
       new Promise((_, reject) => {
         init?.signal?.addEventListener('abort', () => {
@@ -707,9 +798,10 @@ describe('NoteWriter', () => {
       fetcher,
       snapshotTimeoutMs: 1,
     }).write({
-      kind: 'create',
+      kind: 'update_content',
       path: 'Notes/Entry.md',
-      content: 'new note',
+      rev: '1-test',
+      content: 'replacement',
     })
 
     const output = () => ({
@@ -725,15 +817,10 @@ describe('NoteWriter', () => {
 
   it('reports the write when the after snapshot fails', async () => {
     const backend = new MemoryBackend()
-    let callCount = 0
-    const fetcher: typeof fetch = async () => {
-      callCount += 1
-      return callCount === 1
-        ? snapshotResponse()
-        : new Response(JSON.stringify({ error: 'snapshot_failed' }), {
-            status: 500,
-          })
-    }
+    const fetcher: typeof fetch = async () =>
+      new Response(JSON.stringify({ error: 'snapshot_failed' }), {
+        status: 500,
+      })
     const { writer, events } = createWriter(backend, defaultExclude, fetcher)
     const result = await writer.write({
       kind: 'create',

@@ -94,6 +94,7 @@ const runBackupDaemon = async (): Promise<void> => {
     logger,
     debounceMs: config.schedule.debounceMs,
     maxWaitMs: config.schedule.maxWaitMs,
+    stateStore,
   })
   const snapshotServer = config.snapshotHttp
     ? new SnapshotHttpServer(daemon, config.snapshotHttp, logger)

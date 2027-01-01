@@ -429,6 +429,55 @@ describe('incremental backup', () => {
     })
   }, 30_000)
 
+  it('does not treat the revision of a failed push as backed up', async () => {
+    const vault = new FakeVault()
+    vault.put('a.md', 'a')
+    const stateStore: BackupStateStore = {}
+    const backup = createBackup('incremental', vault, stateStore)
+    const daemon = new BackupDaemon({
+      monitor: {
+        start: async () => undefined,
+        stop: async () => undefined,
+      },
+      runBackup: backup.run,
+      captureFailure: () => undefined,
+      logger,
+      debounceMs: 5_000,
+      maxWaitMs: 30_000,
+      stateStore,
+    })
+    const snapshot = async (rev: string) => {
+      const result = await daemon.requestSnapshot({
+        stage: 'before',
+        path: 'a.md',
+        rev,
+      })
+      return [result.isOk(), backup.clones()]
+    }
+    const snapshotAfterFailedPush = async () => {
+      await daemon.start()
+      const hook = join(backup.remote, 'hooks', 'update')
+      mkdirSync(dirname(hook), { recursive: true })
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n')
+      chmodSync(hook, 0o755)
+      vault.put('a.md', 'a2')
+      const timeline = [
+        await snapshot('2'),
+        await snapshot('2'),
+        await snapshot('1'),
+      ]
+      await daemon.stop()
+      return timeline
+    }
+
+    // Each failed run clones once per push attempt.
+    expect(await snapshotAfterFailedPush()).toEqual([
+      [false, 4],
+      [false, 7],
+      [true, 7],
+    ])
+  }, 30_000)
+
   it('reads only changed notes across repeated before and after snapshots', async () => {
     const vault = new FakeVault()
     vault.put('a.md', 'a')

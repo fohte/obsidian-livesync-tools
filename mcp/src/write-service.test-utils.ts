@@ -22,7 +22,11 @@ export class MemoryBackend implements VaultWriteBackend {
     )
   }
 
-  put(path: string, content: Buffer, expectedRevision: string | undefined) {
+  put(
+    path: string,
+    content: Buffer,
+    expectedRevision: string | undefined,
+  ): ReturnType<VaultWriteBackend['put']> {
     const existing = this.files.get(path)
     if (existing?.rev !== expectedRevision) {
       return Promise.resolve(err(new Error('revision conflict')))

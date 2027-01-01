@@ -85,6 +85,8 @@ export interface MakeCommitMessageInput {
 export interface SnapshotRequest {
   readonly stage: 'before' | 'after'
   readonly path: string
+  /** The revision of the note that the write is about to overwrite. */
+  readonly rev?: string
 }
 
 export const makeCommitMessage = ({

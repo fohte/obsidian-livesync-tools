@@ -149,6 +149,65 @@ describe('SnapshotHttpServer', () => {
     }
   })
 
+  it('accepts an optional non-empty string rev', async () => {
+    const runRequests: SnapshotRequest[][] = []
+    const daemon = new BackupDaemon({
+      monitor: new StubMonitor(),
+      runBackup: async (requests) => {
+        runRequests.push([...requests])
+        return ok(backupResult)
+      },
+      captureFailure: () => undefined,
+      logger,
+      debounceMs: 5_000,
+      maxWaitMs: 30_000,
+    })
+    await daemon.start()
+    const server = new SnapshotHttpServer(
+      daemon,
+      { host: '127.0.0.1', port: 0 },
+      logger,
+    )
+    try {
+      await server.start()
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        throw new Error('snapshot HTTP server did not bind to a TCP port')
+      }
+      const responses: unknown[] = []
+      for (const rev of ['', 1, null, '1-example']) {
+        const response = await fetch(
+          `http://127.0.0.1:${address.port.toString()}/snapshots`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              stage: 'before',
+              path: 'notes/example.md',
+              rev,
+            }),
+          },
+        )
+        responses.push([response.status, await response.json()])
+      }
+
+      const invalid = [400, { error: 'invalid_snapshot_request' }]
+      expectOutput(
+        { responses, runRequests },
+        {
+          responses: [invalid, invalid, invalid, [200, { ok: true }]],
+          runRequests: [
+            [],
+            [{ stage: 'before', path: 'notes/example.md', rev: '1-example' }],
+          ],
+        },
+      )
+    } finally {
+      await daemon.stop()
+      await server.stop()
+    }
+  })
+
   it('returns 413 for oversized request bodies', async () => {
     const runRequests: SnapshotRequest[][] = []
     const daemon = new BackupDaemon({
