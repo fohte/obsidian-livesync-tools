@@ -666,14 +666,18 @@ describe('NoteWriter', () => {
         return state
       }
 
-      override put(path: string) {
-        return Promise.resolve(
-          err(
-            Object.assign(new Error(`revision changed: ${path}`), {
-              name: 'LivesyncRevisionConflictError',
-              operation: 'write',
-            }),
-          ),
+      // NoteWriter recognizes a conflict by the error name and operation.
+      override async put(
+        path: string,
+        content: Buffer,
+        expectedRevision: string | undefined,
+      ) {
+        const result = await super.put(path, content, expectedRevision)
+        return result.mapErr((error) =>
+          Object.assign(error, {
+            name: 'LivesyncRevisionConflictError',
+            operation: 'write',
+          }),
         )
       }
     }
