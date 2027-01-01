@@ -6,7 +6,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { createMcpServer } from '#tools'
 import { VaultIndex } from '#vault-index'
 import { NoteWriter } from '#write-service'
-import type { VaultWriteBackend } from '#write-service.test-utils'
+import {
+  createWriter,
+  SlowPutBackend,
+  type VaultWriteBackend,
+} from '#write-service.test-utils'
 
 describe('MCP tools', () => {
   it('exposes the read-only tools and their specified response shapes', async () => {
@@ -319,6 +323,58 @@ describe('MCP tools', () => {
       },
       writerCalls: 0,
     })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('says whether a timed-out write may have saved the note', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const backend = new SlowPutBackend()
+    const { writer, index } = createWriter(backend)
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    // The second note is still queued behind the first one's `put`.
+    const calls = ['Notes/Saving.md', 'Notes/Queued.md'].map((path) =>
+      client.callTool({
+        name: 'create_note',
+        arguments: { path, content: 'new note' },
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(50_000)
+    const results = await Promise.all(calls)
+    backend.release()
+
+    expect(results).toEqual([
+      {
+        content: [
+          {
+            type: 'text',
+            text: 'Note write timed out and it is unknown whether the note was saved. Fetch the note and check for your change before retrying.',
+          },
+        ],
+        isError: true,
+      },
+      {
+        content: [
+          {
+            type: 'text',
+            text: 'Note write timed out; no changes were made.',
+          },
+        ],
+        isError: true,
+      },
+    ])
 
     await client.close()
     await server.close()
