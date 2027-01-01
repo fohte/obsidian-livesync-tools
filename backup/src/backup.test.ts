@@ -1,5 +1,5 @@
-import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
-import { ok, type Result } from 'neverthrow'
+import type { VaultFetcher, VaultFile, VaultNote } from 'livesync/vault-fetcher'
+import { errAsync, ok, okAsync, type Result } from 'neverthrow'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { runBackup, VaultFetchError } from '#backup'
@@ -52,8 +52,15 @@ const binary = (path: string, bytes: Buffer): VaultFile => ({
 
 class StubFetcher implements VaultFetcher {
   constructor(private readonly files: VaultFile[]) {}
-  async *fetchAll(): AsyncIterable<VaultFile> {
-    for (const f of this.files) yield f
+  async *listNotes(): AsyncIterable<VaultNote> {
+    for (const file of this.files) {
+      yield {
+        path: file.path,
+        id: file.path,
+        rev: '1',
+        read: () => okAsync(file),
+      }
+    }
   }
   async close(): Promise<void> {}
 }
@@ -71,6 +78,12 @@ class StubGit implements GitBackend {
   }
   async beginVaultSync(): Promise<Result<void, GitOperationError>> {
     this.syncStarted = true
+    return ok(undefined)
+  }
+  async vaultTreeId(): Promise<Result<string, GitOperationError>> {
+    return ok('tree')
+  }
+  async removeFiles(): Promise<Result<void, GitOperationError>> {
     return ok(undefined)
   }
   async writeFile(file: VaultFile): Promise<Result<void, GitOperationError>> {
@@ -144,7 +157,7 @@ describe('runBackup', () => {
         now: () => new Date('2026-05-24T15:00:00Z'),
       })
     )._unsafeUnwrap()
-    expect(result.fetched).toBe(5)
+    expect(result.fetched).toBe(2)
     expect(result.excluded).toBe(3)
     expect(result.written).toBe(2)
     expect(git.synced.map((f) => f.path).sort()).toEqual([
@@ -241,8 +254,13 @@ describe('runBackup', () => {
 
   it('cleans up the git backend even when fetching fails', async () => {
     class FailingFetcher implements VaultFetcher {
-      async *fetchAll(): AsyncIterable<VaultFile> {
-        throw new Error('couchdb unreachable')
+      async *listNotes(): AsyncIterable<VaultNote> {
+        yield {
+          path: 'a.md',
+          id: 'a',
+          rev: '1',
+          read: () => errAsync(new Error('couchdb unreachable')),
+        }
       }
       async close(): Promise<void> {}
     }

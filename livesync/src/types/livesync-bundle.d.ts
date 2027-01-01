@@ -3,8 +3,23 @@
 // `DirectFileManipulator` from `vrtmrz/livesync-bridge` (vendored as a git
 // submodule under `vendor/livesync-bridge`).
 declare module '*/vendor-dist/direct-file-manipulator.mjs' {
+  interface NoteMeta {
+    readonly _id: string
+    readonly _rev: string
+    readonly path: string
+    readonly deleted?: boolean
+    /** "plain" for UTF-8 text, "newnote" for base64-encoded binary. */
+    readonly type?: string
+  }
+
   export class DirectFileManipulator {
     readonly liveSyncLocalDB: {
+      // Yields note metadata in the document ID range, without reading chunks.
+      findEntries(
+        startKey: string,
+        endKey: string,
+        opt: Record<string, never>,
+      ): AsyncIterable<NoteMeta>
       readonly localDatabase: {
         put(
           doc: { _id: string; _rev?: string },
@@ -100,6 +115,10 @@ declare module '*/vendor-dist/direct-file-manipulator.mjs' {
           type?: string
         }
     >
+    // Reads the chunks of exactly the revision described by `meta`.
+    getByMeta(
+      meta: NoteMeta,
+    ): Promise<{ readonly data: string[]; readonly type?: string }>
     close(): Promise<void>
     // Stub that unconditionally throws "Method not implemented." in CLI
     // usage (there is no replicator); see vault-fetcher.ts for why it gets

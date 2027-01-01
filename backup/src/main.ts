@@ -7,7 +7,7 @@ import { err } from 'neverthrow'
 
 import { exchangeOctoStsToken } from '#auth/octo-sts'
 import { runApply } from '#apply-command'
-import { runBackup } from '#backup'
+import { type BackupStateStore, runBackup } from '#backup'
 import { BackupDaemon, CouchDbChangesMonitor } from '#backup-daemon'
 import { CouchDbChangesFeed } from '#changes-feed'
 import { loadConfig } from '#config'
@@ -63,6 +63,7 @@ const runBackupDaemon = async (): Promise<void> => {
     process.exit(2)
   }
   const config = configResult.value
+  const stateStore: BackupStateStore = {}
 
   const daemon = new BackupDaemon({
     monitor: new CouchDbChangesMonitor(
@@ -80,6 +81,7 @@ const runBackupDaemon = async (): Promise<void> => {
             new GitBackup({ ...c.git, token: tokenResult.value }),
           logger,
           now: () => new Date(),
+          stateStore,
         },
         snapshotRequests,
       )

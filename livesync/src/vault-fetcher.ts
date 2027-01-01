@@ -1,3 +1,5 @@
+import { ResultAsync } from 'neverthrow'
+
 import type { CouchDbConfig } from '#config'
 import { BoundaryError } from '#errors'
 import { createLivesyncClient, waitForLivesyncReady } from '#livesync-client'
@@ -11,8 +13,15 @@ export interface VaultFile {
   readonly content: VaultFileContent
 }
 
+export interface VaultNote {
+  readonly path: string
+  readonly id: string
+  readonly rev: string
+  read(): ResultAsync<VaultFile, Error>
+}
+
 export interface VaultFetcher {
-  fetchAll(): AsyncIterable<VaultFile>
+  listNotes(): AsyncIterable<VaultNote>
   close(): Promise<void>
 }
 
@@ -26,6 +35,16 @@ const BINARY_ENTRY_TYPE = 'newnote'
 // connection failure, so an unbounded await would hang forever instead of
 // surfacing through the normal error-logging path.
 const READY_TIMEOUT_MS = 30_000
+
+// The same ID ranges, in the same order, as enumerateAllNormalDocs(). Its
+// `metaOnly: true` mode yields nothing, so the ranges are walked here.
+const NOTE_ID_RANGES: readonly (readonly [string, string])[] = [
+  ['', 'h:'],
+  ['h:\u{10ffff}', 'i:'],
+  ['i:\u{10ffff}', 'ix:'],
+  ['ix:\u{10ffff}', 'ps:'],
+  ['ps:\u{10ffff}', '\u{10ffff}'],
+]
 
 export class VaultFetcherTimeoutError extends Error {
   override readonly name = 'VaultFetcherTimeoutError'
@@ -50,6 +69,16 @@ export class MissingChunkError extends BoundaryError {
   }
 }
 
+const toReadError = (cause: unknown): Error => {
+  if (!(cause instanceof Error)) return new Error(String(cause), { cause })
+  return cause.message.startsWith(CORRUPTED_DOCUMENT_PREFIX)
+    ? new MissingChunkError(
+        cause.message.slice(CORRUPTED_DOCUMENT_PREFIX.length),
+        cause,
+      )
+    : cause
+}
+
 export class LivesyncVaultFetcher implements VaultFetcher {
   private readonly dfm: ReturnType<typeof createLivesyncClient>
 
@@ -57,9 +86,9 @@ export class LivesyncVaultFetcher implements VaultFetcher {
     this.dfm = createLivesyncClient(config, { requireExistingSalt: true })
   }
 
-  async *fetchAll(): AsyncIterable<VaultFile> {
+  async *listNotes(): AsyncIterable<VaultNote> {
     // DirectFileManipulator connects to CouchDB asynchronously in its
-    // constructor; enumerateAllNormalDocs() throws if called beforehand.
+    // constructor; reading before it is ready throws.
     await waitForLivesyncReady(
       this.dfm.ready.promise,
       READY_TIMEOUT_MS,
@@ -68,43 +97,44 @@ export class LivesyncVaultFetcher implements VaultFetcher {
           `timed out after ${timeoutMs.toString()}ms waiting for the CouchDB connection to become ready`,
         ),
     )
-    // eslint-disable-next-line no-restricted-syntax -- interop boundary: enumerateAllNormalDocs() is a throwing third-party async generator
-    try {
-      for await (const entry of this.dfm.enumerateAllNormalDocs({
-        metaOnly: false,
-      })) {
-        if (entry === false) continue
-        const path = entry.path
-        if (path.length === 0 || entry.deleted === true) continue
-        if (entry.type === BINARY_ENTRY_TYPE) {
-          yield {
-            path,
-            content: {
+    for (const [startKey, endKey] of NOTE_ID_RANGES) {
+      for await (const meta of this.dfm.liveSyncLocalDB.findEntries(
+        startKey,
+        endKey,
+        {},
+      )) {
+        const { path, type } = meta
+        if (path.length === 0 || meta.deleted === true) continue
+        // Other entry types (legacy, internal, etc.) are skipped.
+        if (type !== TEXT_ENTRY_TYPE && type !== BINARY_ENTRY_TYPE) continue
+        yield {
+          path,
+          id: meta._id,
+          rev: meta._rev,
+          read: () => this.readNote(meta),
+        }
+      }
+    }
+  }
+
+  private readNote(
+    meta: Parameters<LivesyncVaultFetcher['dfm']['getByMeta']>[0],
+  ): ResultAsync<VaultFile, Error> {
+    return ResultAsync.fromThrowable(
+      () => this.dfm.getByMeta(meta),
+      toReadError,
+    )().map(({ data }) => ({
+      path: meta.path,
+      content:
+        meta.type === BINARY_ENTRY_TYPE
+          ? {
               kind: 'binary',
               bytes: Buffer.concat(
-                entry.data.map((chunk) => Buffer.from(chunk, 'base64')),
+                data.map((chunk) => Buffer.from(chunk, 'base64')),
               ),
-            },
-          }
-        } else if (entry.type === TEXT_ENTRY_TYPE) {
-          yield { path, content: { kind: 'text', text: entry.data.join('') } }
-        }
-        // Other entry types (legacy, internal, etc.) are skipped.
-      }
-    } catch (cause) {
-      if (
-        cause instanceof Error &&
-        cause.message.startsWith(CORRUPTED_DOCUMENT_PREFIX)
-      ) {
-        // eslint-disable-next-line no-restricted-syntax -- interop boundary
-        throw new MissingChunkError(
-          cause.message.slice(CORRUPTED_DOCUMENT_PREFIX.length),
-          cause,
-        )
-      }
-      // eslint-disable-next-line no-restricted-syntax -- interop boundary: VaultFetcher's contract is a throwing async iterable, so unrelated failures propagate unchanged
-      throw cause
-    }
+            }
+          : { kind: 'text', text: data.join('') },
+    }))
   }
 
   async close(): Promise<void> {
