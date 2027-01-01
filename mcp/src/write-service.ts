@@ -74,7 +74,7 @@ export interface NoteWriterOptions {
   readonly handleFilenameCaseSensitive: boolean
   readonly snapshotUrl: string
   readonly index: VaultIndex
-  readonly logger: Pick<SafeLogger, 'error'>
+  readonly logger: Pick<SafeLogger, 'error' | 'info'>
   readonly fetcher?: typeof fetch
   readonly snapshotTimeoutMs?: number
 }
@@ -310,12 +310,15 @@ export class NoteWriter {
     operation: 'read' | 'write',
     error: Error,
   ): NoteWriterError {
+    if (operation === 'write' && isLivesyncRevisionConflict(error)) {
+      this.options.logger.info('mcp_write_revision_conflict')
+      return new NoteWriterError('revision_conflict', 'revision conflict')
+    }
+
     this.options.logger.error('mcp_write_backend_failed', {
       operation,
       kind: classifyErrorKind(error),
     })
-    return isLivesyncRevisionConflict(error)
-      ? new NoteWriterError('revision_conflict', 'revision conflict')
-      : new NoteWriterError('backend_failed', 'note write failed')
+    return new NoteWriterError('backend_failed', 'note write failed')
   }
 }

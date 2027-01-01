@@ -192,7 +192,7 @@ describe('MCP tools', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
     })
     const server = createMcpServer(index, writer)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
@@ -232,7 +232,7 @@ describe('MCP tools', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
     })
     const write = vi.spyOn(writer, 'write')
     const server = createMcpServer(index, writer)
@@ -302,6 +302,7 @@ describe('MCP tools', () => {
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
       logger: {
         error: (event, fields) => events.push({ event, fields }),
+        info: () => undefined,
       },
       fetcher: async () =>
         new Response('SyntaxError: private endpoint response', { status: 200 }),
@@ -377,7 +378,7 @@ describe('MCP tools', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
     })
     const server = createMcpServer(index, writer)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
@@ -407,30 +408,123 @@ describe('MCP tools', () => {
   })
 
   it('returns a revision-conflict message for a LiveSync write race', async () => {
+    const path = 'Notes/Entry.md'
+    const events: { readonly event: string; readonly level: string }[] = []
+    const snapshotBodies: string[] = []
+    const put = vi.fn(async () =>
+      err(
+        Object.assign(new Error('private database diagnostic'), {
+          name: 'LivesyncRevisionConflictError',
+          operation: 'write',
+        }),
+      ),
+    )
+    const read = vi.fn(async () =>
+      ok({ content: Buffer.from('original'), rev: '1-test' }),
+    )
     const backend: VaultWriteBackend = {
-      read: async () => ok({ content: Buffer.from('original'), rev: '1-test' }),
-      put: async () =>
-        err(
-          Object.assign(new Error('private database diagnostic'), {
-            name: 'LivesyncRevisionConflictError',
-            operation: 'write',
-          }),
-        ),
+      read,
+      put,
     }
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    index.upsert(path, 'original', '1-test')
     const writer = new NoteWriter({
       backend,
       exclude: { paths: [], secretPatterns: [] },
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
-      index: new VaultIndex({ paths: [], secretPatterns: [] }),
-      logger: { error: () => undefined },
-      fetcher: async () =>
-        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      index,
+      logger: {
+        error: (event) => events.push({ event, level: 'error' }),
+        info: (event) => events.push({ event, level: 'info' }),
+      },
+      fetcher: async (_url, init) => {
+        snapshotBodies.push(
+          typeof init?.body === 'string' ? init.body : 'invalid body',
+        )
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
     })
-    const server = createMcpServer(
-      new VaultIndex({ paths: [], secretPatterns: [] }),
-      writer,
-    )
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+
+    const result = await client.callTool({
+      name: 'update_note',
+      arguments: {
+        path,
+        rev: '1-test',
+        content: 'replacement',
+      },
+    })
+    const indexed = index.fetch(path)
+    const output = () => ({
+      result,
+      events,
+      snapshotBodies,
+      readCalls: read.mock.calls.length,
+      putCalls: put.mock.calls.length,
+      note: { content: 'original', rev: '1-test' },
+      index: { text: indexed?.text, rev: indexed?.rev },
+    })
+
+    expect(output()).toEqual({
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: 'Revision conflict. Fetch the latest note revision and retry.',
+          },
+        ],
+        isError: true,
+      },
+      events: [{ event: 'mcp_write_revision_conflict', level: 'info' }],
+      snapshotBodies: ['{"stage":"before","path":"Notes/Entry.md"}'],
+      readCalls: 1,
+      putCalls: 1,
+      note: { content: 'original', rev: '1-test' },
+      index: { text: 'original', rev: '1-test' },
+    })
+
+    await client.close()
+    await server.close()
+  })
+
+  it('logs a non-conflict LiveSync put failure at error level', async () => {
+    const events: {
+      readonly event: string
+      readonly level: string
+      readonly fields?: Readonly<Record<string, number | string>> | undefined
+    }[] = []
+    const snapshotBodies: string[] = []
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    index.upsert('Notes/Entry.md', 'original', '1-test')
+    const writer = new NoteWriter({
+      backend: {
+        read: async () =>
+          ok({ content: Buffer.from('original'), rev: '1-test' }),
+        put: async () => err(new Error('private diagnostic')),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: {
+        error: (event, fields) =>
+          events.push({ event, level: 'error', fields }),
+        info: (event) => events.push({ event, level: 'info' }),
+      },
+      fetcher: async (_url, init) => {
+        snapshotBodies.push(
+          typeof init?.body === 'string' ? init.body : 'invalid body',
+        )
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    })
+    const server = createMcpServer(index, writer)
     const client = new Client({ name: 'test-client', version: '1.0.0' })
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair()
@@ -445,16 +539,26 @@ describe('MCP tools', () => {
         content: 'replacement',
       },
     })
-    const output = () => result
+    const output = () => ({ result, events, snapshotBodies })
 
     expect(output()).toEqual({
-      content: [
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: 'Note write failed due to an internal error.',
+          },
+        ],
+        isError: true,
+      },
+      events: [
         {
-          type: 'text',
-          text: 'Revision conflict. Fetch the latest note revision and retry.',
+          event: 'mcp_write_backend_failed',
+          level: 'error',
+          fields: { operation: 'write', kind: 'error' },
         },
       ],
-      isError: true,
+      snapshotBodies: ['{"stage":"before","path":"Notes/Entry.md"}'],
     })
 
     await client.close()
@@ -471,7 +575,7 @@ describe('MCP tools', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
     })
     vi.spyOn(writer, 'write').mockRejectedValue(
       new Error('private couchdb.internal diagnostic'),
@@ -524,7 +628,7 @@ describe('MCP tools', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex({ paths: [], secretPatterns: [] }),
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
       fetcher: async () => {
         snapshotCalls += 1
         return snapshotCalls === 1
