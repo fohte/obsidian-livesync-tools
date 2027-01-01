@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { VaultFetcher, VaultNote } from 'livesync/vault-fetcher'
-import { err, ok, type Result } from 'neverthrow'
+import { err, ok, okAsync, type Result } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type BackupDependencies, type BackupResult, runBackup } from '#backup'
@@ -689,10 +689,11 @@ const vaultFetcher = (content: string): VaultFetcher => ({
       path: 'note.md',
       id: 'note',
       rev: content,
-      read: async () => ({
-        path: 'note.md',
-        content: { kind: 'text', text: content },
-      }),
+      read: () =>
+        okAsync({
+          path: 'note.md',
+          content: { kind: 'text', text: content },
+        }),
     }
   },
   close: async () => undefined,

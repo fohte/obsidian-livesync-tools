@@ -1,5 +1,5 @@
 import type { VaultFetcher, VaultFile, VaultNote } from 'livesync/vault-fetcher'
-import { ok, type Result } from 'neverthrow'
+import { errAsync, ok, okAsync, type Result } from 'neverthrow'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { runBackup, VaultFetchError } from '#backup'
@@ -58,7 +58,7 @@ class StubFetcher implements VaultFetcher {
         path: file.path,
         id: file.path,
         rev: '1',
-        read: async () => file,
+        read: () => okAsync(file),
       }
     }
   }
@@ -259,7 +259,7 @@ describe('runBackup', () => {
           path: 'a.md',
           id: 'a',
           rev: '1',
-          read: () => Promise.reject(new Error('couchdb unreachable')),
+          read: () => errAsync(new Error('couchdb unreachable')),
         }
       }
       async close(): Promise<void> {}

@@ -139,10 +139,11 @@ const writeNotes = async (
   let written = 0
   let masked = 0
   for (const note of notes) {
-    const readResult = await ResultAsync.fromPromise(
-      note.read(),
-      (cause) => new VaultFetchError('failed to read a vault file', cause),
-    )
+    const readResult = await note
+      .read()
+      .mapErr(
+        (cause) => new VaultFetchError('failed to read a vault file', cause),
+      )
     if (readResult.isErr()) return err(readResult.error)
     let file = readResult.value
     if (file.content.kind === 'text') {

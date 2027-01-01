@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { VaultFetcher, VaultNote } from 'livesync/vault-fetcher'
+import { okAsync } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { type BackupStateStore, runBackup } from '#backup'
@@ -65,9 +66,9 @@ class FakeVault {
           path,
           id,
           rev: rev.toString(),
-          read: async () => {
+          read: () => {
             vault.reads.push(id)
-            return { path, content: { kind: 'text', text: body } }
+            return okAsync({ path, content: { kind: 'text', text: body } })
           },
         }
       }

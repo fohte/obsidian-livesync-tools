@@ -1,3 +1,4 @@
+import { ResultAsync } from 'neverthrow'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CouchDbConfig } from '#config'
@@ -138,6 +139,31 @@ const flushMicrotasks = async (): Promise<void> => {
   await new Promise((resolve) => setImmediate(resolve))
 }
 
+const rangesAroundReady = async () => {
+  const fetcher = new LivesyncVaultFetcher(couchdbConfig())
+  const done = collect(fetcher.listNotes())
+
+  await flushMicrotasks()
+  const beforeReady = [...state.ranges]
+  state.resolveReady?.()
+  await done
+
+  return { beforeReady, afterReady: state.ranges }
+}
+
+const listedNotesAndReads = async () => {
+  const notes = await readyNotes()
+  return {
+    notes: notes.map(({ path, id, rev }) => [path, id, rev]),
+    readIds: state.readIds,
+  }
+}
+
+const firstReadError = async () => {
+  const [note] = await readyNotes()
+  return (await note?.read())?._unsafeUnwrapErr()
+}
+
 beforeEach(() => {
   state.resolveReady = undefined
   state.entries = []
@@ -153,22 +179,16 @@ beforeEach(() => {
 
 describe('LivesyncVaultFetcher.listNotes', () => {
   it('walks the note ID ranges only after the CouchDB connection is ready', async () => {
-    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.listNotes())
-
-    await flushMicrotasks()
-    const rangeCountBeforeReady = state.ranges.length
-    state.resolveReady?.()
-    await done
-
-    expect(rangeCountBeforeReady).toBe(0)
-    expect(state.ranges).toEqual([
-      ['', 'h:'],
-      ['h:\u{10ffff}', 'i:'],
-      ['i:\u{10ffff}', 'ix:'],
-      ['ix:\u{10ffff}', 'ps:'],
-      ['ps:\u{10ffff}', '\u{10ffff}'],
-    ])
+    expect(await rangesAroundReady()).toEqual({
+      beforeReady: [],
+      afterReady: [
+        ['', 'h:'],
+        ['h:\u{10ffff}', 'i:'],
+        ['i:\u{10ffff}', 'ix:'],
+        ['ix:\u{10ffff}', 'ps:'],
+        ['ps:\u{10ffff}', '\u{10ffff}'],
+      ],
+    })
   })
 
   it('lists usable notes without reading their bodies', async () => {
@@ -180,13 +200,13 @@ describe('LivesyncVaultFetcher.listNotes', () => {
       entry('e', 'internal/ignored', ['x'], { type: 'other' }),
     ]
 
-    const notes = await readyNotes()
-
-    expect(notes.map(({ path, id, rev }) => [path, id, rev])).toEqual([
-      ['notes/a.md', 'a', '1-a'],
-      ['attachments/photo.jpg', 'b', '1-b'],
-    ])
-    expect(state.readIds).toEqual([])
+    expect(await listedNotesAndReads()).toEqual({
+      notes: [
+        ['notes/a.md', 'a', '1-a'],
+        ['attachments/photo.jpg', 'b', '1-b'],
+      ],
+      readIds: [],
+    })
   })
 
   it('reads text and multi-chunk binary content', async () => {
@@ -205,7 +225,9 @@ describe('LivesyncVaultFetcher.listNotes', () => {
 
     const notes = await readyNotes()
 
-    expect(await Promise.all(notes.map((note) => note.read()))).toEqual([
+    const files = await ResultAsync.combine(notes.map((note) => note.read()))
+
+    expect(files._unsafeUnwrap()).toEqual([
       { path: 'notes/a.md', content: { kind: 'text', text: 'hello world' } },
       {
         path: 'attachments/multi-chunk.bin',
@@ -254,11 +276,8 @@ describe('LivesyncVaultFetcher.listNotes', () => {
   it('wraps a "Corrupted document" read failure as MissingChunkError, extracting the path', async () => {
     state.entries = [entry('a', 'notes/inbox/broken.md', [])]
     state.readError = new Error('Corrupted document: notes/inbox/broken.md')
-    const notes = await readyNotes()
 
-    const caught: unknown = await notes[0]?.read().catch((e: unknown) => e)
-
-    expect(caught).toEqual(
+    expect(await firstReadError()).toEqual(
       new MissingChunkError('notes/inbox/broken.md', state.readError),
     )
   })
@@ -274,8 +293,7 @@ describe('LivesyncVaultFetcher.listNotes', () => {
     const boom = new Error('boom')
     state.entries = [entry('a', 'notes/a.md', [])]
     state.readError = boom
-    const notes = await readyNotes()
 
-    await expect(notes[0]?.read()).rejects.toBe(boom)
+    expect(await firstReadError()).toBe(boom)
   })
 })

@@ -1,3 +1,5 @@
+import { ResultAsync } from 'neverthrow'
+
 import type { CouchDbConfig } from '#config'
 import { BoundaryError } from '#errors'
 import { createLivesyncClient, waitForLivesyncReady } from '#livesync-client'
@@ -15,7 +17,7 @@ export interface VaultNote {
   readonly path: string
   readonly id: string
   readonly rev: string
-  read(): Promise<VaultFile>
+  read(): ResultAsync<VaultFile, Error>
 }
 
 export interface VaultFetcher {
@@ -67,6 +69,16 @@ export class MissingChunkError extends BoundaryError {
   }
 }
 
+const toReadError = (cause: unknown): Error => {
+  if (!(cause instanceof Error)) return new Error(String(cause), { cause })
+  return cause.message.startsWith(CORRUPTED_DOCUMENT_PREFIX)
+    ? new MissingChunkError(
+        cause.message.slice(CORRUPTED_DOCUMENT_PREFIX.length),
+        cause,
+      )
+    : cause
+}
+
 export class LivesyncVaultFetcher implements VaultFetcher {
   private readonly dfm: ReturnType<typeof createLivesyncClient>
 
@@ -105,38 +117,24 @@ export class LivesyncVaultFetcher implements VaultFetcher {
     }
   }
 
-  private async readNote(
+  private readNote(
     meta: Parameters<LivesyncVaultFetcher['dfm']['getByMeta']>[0],
-  ): Promise<VaultFile> {
-    // eslint-disable-next-line no-restricted-syntax -- interop boundary: getByMeta() is a throwing third-party call
-    try {
-      const { data } = await this.dfm.getByMeta(meta)
-      return {
-        path: meta.path,
-        content:
-          meta.type === BINARY_ENTRY_TYPE
-            ? {
-                kind: 'binary',
-                bytes: Buffer.concat(
-                  data.map((chunk) => Buffer.from(chunk, 'base64')),
-                ),
-              }
-            : { kind: 'text', text: data.join('') },
-      }
-    } catch (cause) {
-      if (
-        cause instanceof Error &&
-        cause.message.startsWith(CORRUPTED_DOCUMENT_PREFIX)
-      ) {
-        // eslint-disable-next-line no-restricted-syntax -- interop boundary
-        throw new MissingChunkError(
-          cause.message.slice(CORRUPTED_DOCUMENT_PREFIX.length),
-          cause,
-        )
-      }
-      // eslint-disable-next-line no-restricted-syntax -- interop boundary: VaultNote.read() rejects like the underlying call, so unrelated failures propagate unchanged
-      throw cause
-    }
+  ): ResultAsync<VaultFile, Error> {
+    return ResultAsync.fromThrowable(
+      () => this.dfm.getByMeta(meta),
+      toReadError,
+    )().map(({ data }) => ({
+      path: meta.path,
+      content:
+        meta.type === BINARY_ENTRY_TYPE
+          ? {
+              kind: 'binary',
+              bytes: Buffer.concat(
+                data.map((chunk) => Buffer.from(chunk, 'base64')),
+              ),
+            }
+          : { kind: 'text', text: data.join('') },
+    }))
   }
 
   async close(): Promise<void> {
