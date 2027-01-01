@@ -64,7 +64,9 @@ export const createLivesyncClient = (
           .catch((cause: unknown) => {
             saltPromise = undefined
             return Promise.reject(
-              cause instanceof Error ? cause : new Error(String(cause)),
+              cause instanceof Error
+                ? cause
+                : new Error(String(cause), { cause }),
             )
           })
       }

@@ -1,6 +1,8 @@
+import type { CouchDbConfig } from 'livesync/config'
+import { LivesyncRevisionWriter } from 'livesync/revision-writer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { SafeLogger } from '#logger'
+import { classifyErrorKind, SafeLogger } from '#logger'
 
 const { captureWithFingerprint } = vi.hoisted(() => ({
   captureWithFingerprint: vi.fn(),
@@ -9,6 +11,32 @@ const { captureWithFingerprint } = vi.hoisted(() => ({
 vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint,
 }))
+
+const writerState = vi.hoisted(() => ({
+  ready: Promise.resolve(),
+  putResult: false,
+}))
+
+vi.mock('livesync/livesync-client', () => ({
+  createLivesyncClient: () => ({
+    ready: { promise: writerState.ready },
+    path2id: async () => 'f%3Asynthetic-note',
+    put: async () => writerState.putResult,
+    liveSyncLocalDB: { localDatabase: { put: async () => undefined } },
+  }),
+}))
+
+const couchdbConfig = (): CouchDbConfig => ({
+  url: 'http://couchdb.example.invalid',
+  username: '',
+  password: '',
+  database: 'synthetic-vault',
+  passphrase: 'synthetic-passphrase',
+  obfuscatePassphrase: undefined,
+  enableChunkSplitterV2: false,
+  enableCompression: false,
+  handleFilenameCaseSensitive: false,
+})
 
 describe('SafeLogger', () => {
   afterEach(() => {
@@ -178,5 +206,182 @@ describe('SafeLogger', () => {
       ],
       sentryCalls: 0,
     })
+  })
+})
+
+describe('classifyErrorKind', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    writerState.ready = Promise.resolve()
+    writerState.putResult = false
+  })
+
+  it.each([
+    { name: 'aborterror', expected: 'aborterror' },
+    { name: 'configerror', expected: 'configerror' },
+    { name: 'networkerror', expected: 'networkerror' },
+    { name: 'not_found', expected: 'not_found' },
+    { name: 'rangeerror', expected: 'rangeerror' },
+    { name: 'timeout', expected: 'timeout' },
+    { name: 'timeouterror', expected: 'timeouterror' },
+    { name: 'typeerror', expected: 'typeerror' },
+    { name: 'unauthorized', expected: 'unauthorized' },
+  ])('keeps the recognized name $name', ({ name, expected }) => {
+    const cause = Object.assign(new Error('synthetic cause'), { name })
+
+    expect(classifyErrorKind(cause)).toEqual(expected)
+  })
+
+  it.each([
+    {
+      name: 'LivesyncReadyTimeoutError',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'LivesyncReadyTimeoutError',
+      }),
+      expected: 'timeouterror',
+    },
+    {
+      name: 'LivesyncWriteRejectedError',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'LivesyncWriteRejectedError',
+      }),
+      expected: 'write_rejected',
+    },
+    {
+      name: 'FetchError with system type',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'FetchError',
+        type: 'system',
+      }),
+      expected: 'networkerror',
+    },
+    {
+      name: 'FetchError with another type and HTTP status',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'FetchError',
+        type: 'invalid-json',
+        status: 503,
+      }),
+      expected: 'http_503',
+    },
+    {
+      name: 'unknown name with HTTP status',
+      cause: { name: 'unknown-name', status: 503 },
+      expected: 'http_503',
+    },
+    {
+      name: 'HTTP status on a plain object',
+      cause: { status: 503 },
+      expected: 'http_503',
+    },
+    {
+      name: 'minimum HTTP status',
+      cause: Object.assign(new Error('synthetic cause'), { status: 400 }),
+      expected: 'http_400',
+    },
+    {
+      name: 'maximum HTTP status',
+      cause: { status: 599 },
+      expected: 'http_599',
+    },
+    {
+      name: 'status below HTTP errors',
+      cause: { status: 399 },
+      expected: 'unknown',
+    },
+    {
+      name: 'status above HTTP errors',
+      cause: { status: 600 },
+      expected: 'unknown',
+    },
+    {
+      name: 'fractional status',
+      cause: { status: 503.5 },
+      expected: 'unknown',
+    },
+    { name: 'string status', cause: { status: '503' }, expected: 'unknown' },
+    {
+      name: 'unknown Error name',
+      cause: Object.assign(new Error('synthetic cause'), {
+        name: 'unknown-name',
+      }),
+      expected: 'error',
+    },
+    {
+      name: 'unknown plain object name',
+      cause: { name: 'unknown-name' },
+      expected: 'unknown',
+    },
+    {
+      name: 'Error fallback',
+      cause: new Error('synthetic cause'),
+      expected: 'error',
+    },
+    {
+      name: 'non-Error fallback',
+      cause: 'synthetic failure',
+      expected: 'unknown',
+    },
+  ])('classifies $name', ({ cause, expected }) => {
+    expect(classifyErrorKind(cause)).toEqual(expected)
+  })
+
+  it('prefers a recognized cause kind over an outer HTTP status', () => {
+    const cause = Object.assign(
+      new Error('synthetic wrapper', {
+        cause: Object.assign(new Error('synthetic cause'), {
+          name: 'typeerror',
+        }),
+      }),
+      { status: 503 },
+    )
+
+    expect(classifyErrorKind(cause)).toEqual('typeerror')
+  })
+
+  it('uses the first valid HTTP status in a cause chain', () => {
+    const cause = Object.assign(
+      new Error('synthetic wrapper', {
+        cause: Object.assign(new Error('synthetic cause'), { status: 404 }),
+      }),
+      { status: 503 },
+    )
+
+    expect(classifyErrorKind(cause)).toEqual('http_503')
+  })
+
+  it('stops when causes form a cycle', () => {
+    const outer = new Error('synthetic outer failure')
+    const inner = { name: 'unknown-name', cause: outer }
+    Object.defineProperty(outer, 'cause', { value: inner })
+
+    expect(classifyErrorKind(outer)).toBe('error')
+  })
+
+  it('classifies actual LivesyncRevisionWriter errors', async () => {
+    writerState.putResult = false
+    const writer = new LivesyncRevisionWriter(couchdbConfig())
+    const writeResult = await writer.put(
+      'synthetic/note.md',
+      Buffer.from('text'),
+      undefined,
+    )
+    const writeKind = writeResult.match(
+      () => 'ok',
+      (error) => classifyErrorKind(error),
+    )
+
+    vi.useFakeTimers()
+    writerState.ready = new Promise<void>(() => undefined)
+    const timeoutWriter = new LivesyncRevisionWriter(couchdbConfig())
+    const timeoutResult = timeoutWriter.read('synthetic/note.md')
+    await vi.advanceTimersByTimeAsync(120_000)
+    const timeout = await timeoutResult
+    const timeoutKind = timeout.match(
+      () => 'ok',
+      (error) => classifyErrorKind(error),
+    )
+    const output = () => [writeKind, timeoutKind]
+    expect(output()).toEqual(['write_rejected', 'timeouterror'])
   })
 })

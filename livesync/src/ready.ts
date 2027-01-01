@@ -14,7 +14,9 @@ export const waitForLivesyncReady = (
       },
       (cause: unknown) => {
         clearTimeout(timer)
-        reject(cause instanceof Error ? cause : new Error(String(cause)))
+        reject(
+          cause instanceof Error ? cause : new Error(String(cause), { cause }),
+        )
       },
     )
   })

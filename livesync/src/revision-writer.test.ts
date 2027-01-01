@@ -477,7 +477,7 @@ describe('LivesyncRevisionWriter', () => {
         path: 'notes/timeout.md',
         operation: 'connect',
         cause: {
-          name: 'Error',
+          name: 'LivesyncReadyTimeoutError',
           message: 'timed out after 120000ms waiting for CouchDB',
         },
       },
@@ -505,7 +505,7 @@ describe('LivesyncRevisionWriter', () => {
         path: 'notes/timeout.md',
         operation: 'connect',
         cause: {
-          name: 'Error',
+          name: 'LivesyncReadyTimeoutError',
           message: 'timed out after 120000ms waiting for CouchDB',
         },
       },
@@ -535,7 +535,7 @@ describe('LivesyncRevisionWriter', () => {
         path: 'notes/timeout.md',
         operation: 'connect',
         cause: {
-          name: 'Error',
+          name: 'LivesyncReadyTimeoutError',
           message: 'timed out after 120000ms waiting for CouchDB',
         },
       },
