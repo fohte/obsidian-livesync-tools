@@ -19,7 +19,7 @@ const writeOutputSchema = {
   path: z.string(),
   rev: z.string().optional(),
   replacements: z.array(z.number().int().nonnegative()),
-  afterSnapshot: z.enum(['succeeded', 'failed']),
+  afterSnapshot: z.enum(['succeeded', 'failed']).optional(),
 }
 
 const publicWriteErrors = new Map<NoteWriteErrorCode, string>([

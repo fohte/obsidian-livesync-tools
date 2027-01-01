@@ -221,6 +221,44 @@ describe('MCP tools', () => {
     await server.close()
   })
 
+  it('does not require afterSnapshot in write tool output schemas', async () => {
+    const index = new VaultIndex({ paths: [], secretPatterns: [] })
+    const writer = new NoteWriter({
+      backend: {
+        read: async () => ok({ content: undefined, rev: undefined }),
+        put: async () => ok(true),
+      },
+      exclude: { paths: [], secretPatterns: [] },
+      handleFilenameCaseSensitive: false,
+      snapshotUrl: 'http://backup.example.invalid/snapshots',
+      index,
+      logger: { error: () => undefined, info: () => undefined },
+    })
+    const server = createMcpServer(index, writer)
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    const tools = await client.listTools()
+    const output = () =>
+      tools.tools
+        .filter((tool) => tool.annotations?.readOnlyHint === undefined)
+        .map((tool) => ({
+          name: tool.name,
+          required: tool.outputSchema?.required,
+        }))
+
+    expect(output()).toEqual([
+      { name: 'create_note', required: ['path', 'replacements'] },
+      { name: 'append_note', required: ['path', 'replacements'] },
+      { name: 'update_note', required: ['path', 'replacements'] },
+    ])
+
+    await client.close()
+    await server.close()
+  })
+
   it('requires exactly one update payload before calling the writer', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
     const writer = new NoteWriter({
