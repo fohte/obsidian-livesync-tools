@@ -1,8 +1,7 @@
 import { err, ok } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
-import { VaultIndex } from '#vault-index'
-import { NoteWriter, NoteWriterError } from '#write-service'
+import { NoteWriterError } from '#write-service'
 import {
   createWriter,
   defaultExclude,
@@ -53,13 +52,11 @@ describe('NoteWriter', () => {
         path: 'Notes/Entry.md',
         rev: '1-test',
         replacements: [],
-        afterSnapshot: 'succeeded',
       },
       append: {
         path: 'Notes/Entry.md',
         rev: '2-test',
         replacements: [],
-        afterSnapshot: 'succeeded',
       },
       saved: 'first line\nsecond line',
       writes: 2,
@@ -281,7 +278,6 @@ describe('NoteWriter', () => {
             path: 'Notes/Entry.md',
             rev: '2-test',
             replacements: [],
-            afterSnapshot: 'succeeded',
           },
         },
         { kind: 'error', message: 'revision conflict' },
@@ -326,7 +322,6 @@ describe('NoteWriter', () => {
         path: 'Notes/Entry.md',
         rev: 'restored-revision',
         replacements: [],
-        afterSnapshot: 'succeeded',
       },
       expectedRevision: 'deleted-revision',
       saved: 'restored',
@@ -776,46 +771,7 @@ describe('NoteWriter', () => {
     })
   })
 
-  it('aborts when the before snapshot request times out', async () => {
-    const backend = new MemoryBackend()
-    backend.files.set('Notes/Entry.md', {
-      content: Buffer.from('original'),
-      rev: '1-test',
-    })
-    const fetcher: typeof fetch = (_input, init) =>
-      new Promise((_, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          reject(new DOMException('timed out', 'TimeoutError'))
-        })
-      })
-    const result = await new NoteWriter({
-      backend,
-      exclude: defaultExclude,
-      handleFilenameCaseSensitive: false,
-      snapshotUrl: 'http://backup.example.invalid/snapshots',
-      index: new VaultIndex(defaultExclude),
-      logger: { error: () => undefined, info: () => undefined },
-      fetcher,
-      snapshotTimeoutMs: 1,
-    }).write({
-      kind: 'update_content',
-      path: 'Notes/Entry.md',
-      rev: '1-test',
-      content: 'replacement',
-    })
-
-    const output = () => ({
-      error: result.isErr() ? result.error.message : undefined,
-      writes: backend.writes,
-    })
-
-    expect(output()).toEqual({
-      error: 'before snapshot failed',
-      writes: 0,
-    })
-  })
-
-  it('reports the write when the after snapshot fails', async () => {
+  it('reports the write and logs when the after snapshot fails', async () => {
     const backend = new MemoryBackend()
     const fetcher: typeof fetch = async () =>
       new Response(JSON.stringify({ error: 'snapshot_failed' }), {
@@ -834,17 +790,18 @@ describe('NoteWriter', () => {
       events,
     })
 
-    expect(output()).toEqual({
-      result: {
-        path: 'Notes/Entry.md',
-        rev: '1-test',
-        replacements: [],
-        afterSnapshot: 'failed',
-      },
-      writes: 1,
-      events: [
-        { event: 'mcp_after_snapshot_failed', fields: { kind: 'snapshot' } },
-      ],
+    await vi.waitFor(() => {
+      expect(output()).toEqual({
+        result: {
+          path: 'Notes/Entry.md',
+          rev: '1-test',
+          replacements: [],
+        },
+        writes: 1,
+        events: [
+          { event: 'mcp_after_snapshot_failed', fields: { kind: 'snapshot' } },
+        ],
+      })
     })
   })
 
@@ -873,7 +830,6 @@ describe('NoteWriter', () => {
       result: {
         path: 'Notes/Entry.md',
         replacements: [],
-        afterSnapshot: 'succeeded',
       },
       events: [
         { event: 'mcp_write_revision_read_failed', fields: { kind: 'error' } },

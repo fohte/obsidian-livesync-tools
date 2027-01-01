@@ -18,6 +18,14 @@ export type { NoteWriteErrorCode } from '#write-errors'
 export { NoteWriterError } from '#write-errors'
 
 const SNAPSHOT_TIMEOUT_MS = 120_000
+// The upstream MCP gateway cuts a tool call off at 60 seconds.
+const WRITE_DEADLINE_MS = 50_000
+
+interface WriteAttempt {
+  // Aborted only if the deadline passes before `put` starts.
+  readonly cancel: AbortSignal
+  putStarted: boolean
+}
 
 interface VaultRead {
   readonly content: Buffer | undefined
@@ -39,7 +47,6 @@ export interface NoteWriteResult {
   readonly path: string
   readonly rev?: string
   readonly replacements: readonly number[]
-  readonly afterSnapshot: 'succeeded' | 'failed'
 }
 
 const isLivesyncRevisionConflict = (error: Error): boolean =>
@@ -76,7 +83,6 @@ export interface NoteWriterOptions {
   readonly index: VaultIndex
   readonly logger: Pick<SafeLogger, 'error' | 'info'>
   readonly fetcher?: typeof fetch
-  readonly snapshotTimeoutMs?: number
 }
 
 const isValidPath = (path: string): boolean =>
@@ -105,6 +111,12 @@ const textFromState = (state: VaultRead): NeverthrowResult<string, Error> => {
 const hasSecret = (filter: ExcludeFilter, content: string): boolean =>
   filter.scanContent(content).maskedCount > 0
 
+const cancelledError = (): Error =>
+  noteWriteError('write_timed_out', 'write timed out before saving')
+
+// A call keeps TypeScript from narrowing \`aborted\` across an \`await\`.
+const isCancelled = ({ cancel }: WriteAttempt): boolean => cancel.aborted
+
 export class NoteWriter {
   private readonly filter: ExcludeFilter
   private readonly fetcher: typeof fetch
@@ -118,9 +130,20 @@ export class NoteWriter {
   write(
     request: NoteWriteRequest,
   ): Promise<NeverthrowResult<NoteWriteResult, Error>> {
-    const result = this.writeQueue.then(() =>
+    const deadline = new AbortController()
+    const attempt: WriteAttempt = {
+      cancel: deadline.signal,
+      putStarted: false,
+    }
+    const cancelled = new Promise<void>((resolve) => {
+      deadline.signal.addEventListener('abort', () => {
+        resolve()
+      })
+    })
+    const previous = this.writeQueue
+    const result = previous.then(() =>
       ResultAsync.fromPromise(
-        Promise.resolve().then(() => this.performWrite(request)),
+        Promise.resolve().then(() => this.performWrite(request, attempt)),
         (cause: unknown) => {
           this.options.logger.error('mcp_write_backend_failed', {
             operation: 'write',
@@ -130,16 +153,45 @@ export class NoteWriter {
         },
       ).andThen((writeResult) => writeResult),
     )
-    this.writeQueue = result.then(
-      () => undefined,
-      () => undefined,
+    // A cancelled write gives up its turn, but a started `put` keeps it until done.
+    this.writeQueue = previous
+      .then(() => Promise.race([result, cancelled]))
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<Error>((resolve) => {
+      timer = setTimeout(() => {
+        this.options.logger.error('mcp_write_deadline_exceeded', {
+          kind: attempt.putStarted ? 'after_put' : 'before_put',
+        })
+        if (attempt.putStarted) {
+          resolve(
+            noteWriteError(
+              'write_outcome_unknown',
+              'write timed out while saving',
+            ),
+          )
+        } else {
+          deadline.abort()
+          resolve(cancelledError())
+        }
+      }, WRITE_DEADLINE_MS)
+    })
+    return Promise.race([result, expired.then((error) => err(error))]).finally(
+      () => {
+        clearTimeout(timer)
+      },
     )
-    return result
   }
 
   private async performWrite(
     request: NoteWriteRequest,
+    attempt: WriteAttempt,
   ): Promise<NeverthrowResult<NoteWriteResult, Error>> {
+    if (isCancelled(attempt)) return err(cancelledError())
     const { path } = request
     if (!isValidPath(path))
       return err(
@@ -223,6 +275,7 @@ export class NoteWriter {
       const beforeSnapshot = await this.requestSnapshot(
         'before',
         path,
+        attempt.cancel,
         expectedRevision,
       )
       if (beforeSnapshot.isErr()) {
@@ -233,6 +286,8 @@ export class NoteWriter {
       }
     }
 
+    if (isCancelled(attempt)) return err(cancelledError())
+    attempt.putStarted = true
     const writeResult = await this.options.backend.put(
       path,
       Buffer.from(nextText, 'utf8'),
@@ -260,25 +315,31 @@ export class NoteWriter {
       })
     }
 
-    const afterSnapshot = await this.requestSnapshot('after', path)
-    const afterSnapshotStatus = afterSnapshot.isOk() ? 'succeeded' : 'failed'
-    if (afterSnapshot.isErr()) {
-      this.options.logger.error('mcp_after_snapshot_failed', {
-        kind: 'snapshot',
-      })
-    }
+    // Not awaited: a backup run can outlast the write deadline.
+    void this.requestSnapshot(
+      'after',
+      path,
+      AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
+    ).match(
+      () => undefined,
+      () => {
+        this.options.logger.error('mcp_after_snapshot_failed', {
+          kind: 'snapshot',
+        })
+      },
+    )
 
     return ok({
       path,
       ...(rev === undefined ? {} : { rev }),
       replacements,
-      afterSnapshot: afterSnapshotStatus,
     })
   }
 
   private requestSnapshot(
     stage: 'before' | 'after',
     path: string,
+    signal: AbortSignal,
     rev?: string,
   ): ResultAsync<void, Error> {
     const snapshotError = noteWriteError(
@@ -291,9 +352,7 @@ export class NoteWriter {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ stage, path, rev }),
-          signal: AbortSignal.timeout(
-            this.options.snapshotTimeoutMs ?? SNAPSHOT_TIMEOUT_MS,
-          ),
+          signal,
         }),
       ),
       () => snapshotError,

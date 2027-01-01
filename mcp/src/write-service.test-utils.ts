@@ -40,6 +40,44 @@ export class MemoryBackend implements VaultWriteBackend {
   }
 }
 
+export const deferred = <T = void>() => {
+  let resolve: (value: T) => void = () => undefined
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+// Blocks the first `put` until `release` is called.
+export class SlowPutBackend extends MemoryBackend {
+  private readonly gate = deferred()
+  private readonly started = deferred()
+  private blocked = false
+  readonly release = this.gate.resolve
+  readonly entered = this.started.promise
+
+  override async put(
+    path: string,
+    content: Buffer,
+    expectedRevision: string | undefined,
+  ) {
+    if (!this.blocked) {
+      this.blocked = true
+      this.started.resolve()
+      await this.gate.promise
+    }
+    return super.put(path, content, expectedRevision)
+  }
+}
+
+export const savedNotes = (backend: MemoryBackend): Record<string, string> =>
+  Object.fromEntries(
+    [...backend.files].map(([path, file]) => [
+      path,
+      file.content.toString('utf8'),
+    ]),
+  )
+
 export const defaultExclude: ExcludeConfig = { paths: [], secretPatterns: [] }
 export const snapshotResponse = (): Response =>
   new Response(JSON.stringify({ ok: true }), { status: 200 })

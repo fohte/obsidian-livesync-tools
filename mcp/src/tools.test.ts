@@ -221,7 +221,7 @@ describe('MCP tools', () => {
     await server.close()
   })
 
-  it('does not require afterSnapshot in write tool output schemas', async () => {
+  it('declares the fields of write tool output schemas', async () => {
     const index = new VaultIndex({ paths: [], secretPatterns: [] })
     const writer = new NoteWriter({
       backend: {
@@ -246,13 +246,18 @@ describe('MCP tools', () => {
         .filter((tool) => tool.annotations?.readOnlyHint === undefined)
         .map((tool) => ({
           name: tool.name,
+          properties: Object.keys(tool.outputSchema?.properties ?? {}),
           required: tool.outputSchema?.required,
         }))
+    const schema = {
+      properties: ['path', 'rev', 'replacements'],
+      required: ['path', 'replacements'],
+    }
 
     expect(output()).toEqual([
-      { name: 'create_note', required: ['path', 'replacements'] },
-      { name: 'append_note', required: ['path', 'replacements'] },
-      { name: 'update_note', required: ['path', 'replacements'] },
+      { name: 'create_note', ...schema },
+      { name: 'append_note', ...schema },
+      { name: 'update_note', ...schema },
     ])
 
     await client.close()
@@ -529,7 +534,7 @@ describe('MCP tools', () => {
         content: [
           {
             type: 'text',
-            text: 'Revision conflict. Fetch the latest note revision and retry.',
+            text: 'Revision conflict. Fetch the latest note revision and retry. If you are retrying a call that timed out, fetch the note and check whether your change is already there; if it is not, retry with the latest revision.',
           },
         ],
         isError: true,
@@ -667,7 +672,7 @@ describe('MCP tools', () => {
     await server.close()
   })
 
-  it('returns after-snapshot failure in a successful write result', async () => {
+  it('leaves an after-snapshot failure out of a successful write result', async () => {
     let content: Buffer | undefined
     let revision: string | undefined
     let snapshotCalls = 0
@@ -722,7 +727,6 @@ describe('MCP tools', () => {
               path: 'Notes/Entry.md',
               rev: '1-test',
               replacements: [],
-              afterSnapshot: 'failed',
             }),
           },
         ],
@@ -730,7 +734,6 @@ describe('MCP tools', () => {
           path: 'Notes/Entry.md',
           rev: '1-test',
           replacements: [],
-          afterSnapshot: 'failed',
         },
       },
       saved: 'new note',
