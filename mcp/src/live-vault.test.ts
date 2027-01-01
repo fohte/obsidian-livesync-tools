@@ -80,7 +80,7 @@ class FakeLivesyncClient implements LiveVaultClient {
   readonly initialFiles: (false | VaultFile)[]
   readonly pathIds = new Map<string, string>()
   readonly path2idErrors = new Map<string, Error>()
-  readonly getByIdErrors = new Map<string, Error>()
+  readonly getByIdErrors = new Map<string, unknown>()
   enumerationDelayMs = 0
   enumerationPause: (() => Promise<void>) | undefined
   delayedRead: Promise<false | VaultFile> | undefined
@@ -103,7 +103,10 @@ class FakeLivesyncClient implements LiveVaultClient {
   getById(id: string): Promise<false | VaultFile> {
     this.readCount += 1
     const error = this.getByIdErrors.get(id)
-    if (error !== undefined) return Promise.reject(error)
+    if (error !== undefined) {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- PouchDB can reject with a plain HTTP response object.
+      return Promise.reject(error)
+    }
     if (this.delayedRead !== undefined) {
       const delayedRead = this.delayedRead
       this.delayedRead = undefined
@@ -430,7 +433,7 @@ describe('LiveVaultIndex', () => {
       ],
       expectedCanWrite: false,
       expectedErrors: [
-        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_index_initial_refresh_failed', { kind: 'http_503' }],
         [
           'mcp_livesync_settings_mismatch',
           { kind: 'document_id_mismatch', count: 1 },
@@ -465,7 +468,7 @@ describe('LiveVaultIndex', () => {
       otherDocuments: [],
       expectedCanWrite: true,
       expectedErrors: [
-        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_index_initial_refresh_failed', { kind: 'http_503' }],
         ['mcp_document_id_mismatch', { count: 1 }],
       ],
     },
@@ -812,10 +815,7 @@ describe('LiveVaultIndex', () => {
       failedId,
       Object.assign(new Error('missing document'), { status: 404 }),
     )
-    client.getByIdErrors.set(
-      temporarilyUnavailableId,
-      Object.assign(new Error('temporary read failure'), { status: 503 }),
-    )
+    client.getByIdErrors.set(temporarilyUnavailableId, { status: 503 })
     client.enumerationDelayMs = 25
     const logger = {
       info: vi.fn(),
@@ -874,7 +874,7 @@ describe('LiveVaultIndex', () => {
         rev: undefined,
       },
       errors: [
-        ['mcp_index_initial_refresh_failed', { kind: 'error' }],
+        ['mcp_index_initial_refresh_failed', { kind: 'http_503' }],
         ['mcp_index_initial_refresh_failed', { kind: 'not_found' }],
       ],
     })
@@ -1094,10 +1094,7 @@ describe('LiveVaultIndex', () => {
     const vault = new LiveVaultIndex(couchdb, index, logger, () => client)
     const start = await vault.start()
 
-    client.getByIdErrors.set(
-      file.path,
-      Object.assign(new Error('temporary read failure'), { status: 503 }),
-    )
+    client.getByIdErrors.set(file.path, { status: 503 })
     database.feed?.emitChange({ id: file.path, seq: 42 })
     await new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -1121,7 +1118,7 @@ describe('LiveVaultIndex', () => {
       ],
       text: 'The indexed note remains available.',
       rev: '1-test',
-      errors: [['mcp_index_change_failed', { kind: 'error' }]],
+      errors: [['mcp_index_change_failed', { kind: 'http_503' }]],
     })
     await vault.close()
   })

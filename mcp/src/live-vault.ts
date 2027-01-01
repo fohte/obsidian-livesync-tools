@@ -81,7 +81,9 @@ const INITIAL_REFRESH_BATCH_SIZE = 16
 type RefreshOutcome = 'present' | 'missing'
 
 const toError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error('LiveSync operation failed')
+  cause instanceof Error
+    ? cause
+    : new Error('LiveSync operation failed', { cause })
 
 export class LiveVaultIndex {
   private readonly dfm: LiveVaultClient

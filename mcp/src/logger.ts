@@ -45,8 +45,48 @@ const knownErrorKinds = new Set([
   'unauthorized',
 ])
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null
+
+const isHttpStatus = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  value >= 400 &&
+  value <= 599
+
+const getKind = (value: Record<string, unknown>): string | undefined => {
+  const name = value['name']
+  if (typeof name === 'string') {
+    const normalizedName = name.toLowerCase()
+    if (normalizedName !== 'error' && knownErrorKinds.has(normalizedName)) {
+      return normalizedName
+    }
+    if (normalizedName === 'livesyncreadytimeouterror') return 'timeouterror'
+    if (normalizedName === 'livesyncwriterejectederror') return 'write_rejected'
+    if (normalizedName === 'fetcherror' && value['type'] === 'system') {
+      return 'networkerror'
+    }
+  }
+  return undefined
+}
+
 export const classifyErrorKind = (cause: unknown): string => {
-  if (!(cause instanceof Error)) return 'unknown'
-  const name = cause.name.toLowerCase()
-  return knownErrorKinds.has(name) ? name : 'error'
+  const chain: Record<string, unknown>[] = []
+  const visited = new Set<object>()
+  let current = cause
+  while (isObject(current) && !visited.has(current)) {
+    visited.add(current)
+    chain.push(current)
+    current = current['cause']
+  }
+
+  for (const value of chain) {
+    const kind = getKind(value)
+    if (kind !== undefined) return kind
+  }
+  for (const value of chain) {
+    const status = value['status']
+    if (isHttpStatus(status)) return `http_${String(status)}`
+  }
+  return cause instanceof Error ? 'error' : 'unknown'
 }

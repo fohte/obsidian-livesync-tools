@@ -11,8 +11,18 @@ import { waitForLivesyncReady } from '#ready'
 const READY_TIMEOUT_MS = 120_000
 
 class LivesyncReadyTimeoutError extends Error {
+  override readonly name = 'LivesyncReadyTimeoutError'
+
   constructor(timeoutMs: number) {
     super(`timed out after ${timeoutMs.toString()}ms waiting for CouchDB`)
+  }
+}
+
+class LivesyncWriteRejectedError extends Error {
+  override readonly name = 'LivesyncWriteRejectedError'
+
+  constructor() {
+    super('LiveSync rejected a file write')
   }
 }
 
@@ -257,11 +267,7 @@ export class LivesyncRevisionWriter {
       if (result.isErr()) return err(result.error)
       if (!result.value) {
         return err(
-          createWriterError(
-            new Error('LiveSync rejected a file write'),
-            path,
-            'write',
-          ),
+          createWriterError(new LivesyncWriteRejectedError(), path, 'write'),
         )
       }
       return ok(true)

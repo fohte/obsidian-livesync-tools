@@ -37,3 +37,15 @@ Before writing, the server posts `{ "stage": "before", "path": "..." }` to `MCP_
 The before snapshot can take time. If the note changes while the server waits for that snapshot, LiveSync rejects the put as a revision conflict. The server leaves the note and index unchanged, skips the after snapshot, and logs `mcp_write_revision_conflict` at info level. Fetch the note again to get its latest revision, then retry the write.
 
 The before snapshot commits any external vault edits that were present before the MCP write. The after snapshot records the MCP change. To undo an incorrect write, revert the corresponding change in the GitHub backup and apply that change to CouchDB through the normal recovery process. The confirmation dialog can be remembered within a ChatGPT conversation; the revision, path, secret, and snapshot checks continue to apply to later writes.
+
+## Backend failure kinds
+
+Backend failure logs classify an error by checking the error and its `cause` chain. The first recognized kind wins; if none is recognized, the first valid HTTP status becomes `http_<status>`. The emitted `kind` is a fixed value and never includes an error message, URL, note path, or revision.
+
+- `aborterror`, `configerror`, `networkerror`, `not_found`, `rangeerror`, `timeout`, `timeouterror`, `typeerror`, and `unauthorized` identify their matching recognized error names. A connection-wait timeout from LiveSync is `timeouterror`.
+- `networkerror` also identifies a `FetchError` whose type is `system`, which covers connection failures and interrupted responses.
+- `write_rejected` means LiveSync returned `false` for a write. During chunked writes, LiveSync can return `false` after a chunk save fails, so a network failure in that phase can also be logged as `write_rejected`.
+- `http_400` through `http_599` identify a valid HTTP status when no recognized kind appears anywhere in the cause chain.
+- `error` means the outer value is an `Error` without a recognized kind or valid status. `unknown` means it is not an `Error`.
+
+These kinds appear on backend failure events such as `mcp_write_backend_failed`, `mcp_write_revision_read_failed`, and LiveSync index failure events. They do not change the event name or whether a failure is logged.
