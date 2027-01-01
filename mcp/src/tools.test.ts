@@ -411,16 +411,29 @@ describe('MCP tools', () => {
     const path = 'Notes/Entry.md'
     const events: { readonly event: string; readonly level: string }[] = []
     const snapshotBodies: string[] = []
-    const put = vi.fn(async () =>
-      err(
-        Object.assign(new Error('private database diagnostic'), {
-          name: 'LivesyncRevisionConflictError',
-          operation: 'write',
-        }),
-      ),
-    )
+    let noteContent = 'original'
+    let noteRevision = '1-test'
     const read = vi.fn(async () =>
-      ok({ content: Buffer.from('original'), rev: '1-test' }),
+      ok({ content: Buffer.from(noteContent), rev: noteRevision }),
+    )
+    const put = vi.fn(
+      async (
+        _path: string,
+        content: Buffer,
+        expectedRevision: string | undefined,
+      ) => {
+        if (expectedRevision !== noteRevision) {
+          return err(
+            Object.assign(new Error('private database diagnostic'), {
+              name: 'LivesyncRevisionConflictError',
+              operation: 'write',
+            }),
+          )
+        }
+        noteContent = content.toString('utf8')
+        noteRevision = '3-test'
+        return ok(true)
+      },
     )
     const backend: VaultWriteBackend = {
       read,
@@ -442,6 +455,8 @@ describe('MCP tools', () => {
         snapshotBodies.push(
           typeof init?.body === 'string' ? init.body : 'invalid body',
         )
+        noteContent = 'edited in Obsidian'
+        noteRevision = '2-test'
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       },
     })
@@ -467,7 +482,7 @@ describe('MCP tools', () => {
       snapshotBodies,
       readCalls: read.mock.calls.length,
       putCalls: put.mock.calls.length,
-      note: { content: 'original', rev: '1-test' },
+      note: { content: noteContent, rev: noteRevision },
       index: { text: indexed?.text, rev: indexed?.rev },
     })
 
@@ -485,7 +500,7 @@ describe('MCP tools', () => {
       snapshotBodies: ['{"stage":"before","path":"Notes/Entry.md"}'],
       readCalls: 1,
       putCalls: 1,
-      note: { content: 'original', rev: '1-test' },
+      note: { content: 'edited in Obsidian', rev: '2-test' },
       index: { text: 'original', rev: '1-test' },
     })
 
