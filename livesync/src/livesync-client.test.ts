@@ -7,11 +7,13 @@ const state = vi.hoisted(
     putCount: number
     rawGetCount: number
     rawGetResult: false | { readonly pbkdf2salt?: string }
+    rawGetError: unknown
     managerDeleteId: string | undefined
   } => ({
     putCount: 0,
     rawGetCount: 0,
     rawGetResult: false,
+    rawGetError: undefined,
     managerDeleteId: undefined,
   }),
 )
@@ -49,6 +51,10 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
     }
     async rawGet(): Promise<false | { readonly pbkdf2salt?: string }> {
       state.rawGetCount++
+      if (state.rawGetError !== undefined) {
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- PouchDB can reject with a plain HTTP response object.
+        return Promise.reject(state.rawGetError)
+      }
       return state.rawGetResult
     }
     async getReplicationPBKDF2Salt(): Promise<Uint8Array> {
@@ -84,6 +90,7 @@ describe('createLivesyncClient', () => {
     state.putCount = 0
     state.rawGetCount = 0
     state.rawGetResult = false
+    state.rawGetError = undefined
     const applyClient = createLivesyncClient(couchdbConfig())
     const readerClient = createLivesyncClient(couchdbConfig(), {
       requireExistingSalt: true,
@@ -112,6 +119,7 @@ describe('createLivesyncClient', () => {
   it('reads an existing salt without writing sync parameters', async () => {
     state.putCount = 0
     state.rawGetCount = 0
+    state.rawGetError = undefined
     state.rawGetResult = {
       pbkdf2salt: Buffer.from([1, 2, 3]).toString('base64'),
     }
@@ -128,6 +136,34 @@ describe('createLivesyncClient', () => {
         state.rawGetCount,
       ]),
     ).toEqual([Buffer.from([1, 2, 3]), 0, 1])
+  })
+
+  it('preserves a plain HTTP error object when loading an existing salt fails', async () => {
+    const cause = { error: 'unauthorized', status: 401 }
+    state.putCount = 0
+    state.rawGetCount = 0
+    state.rawGetError = cause
+    const readerClient = createLivesyncClient(couchdbConfig(), {
+      requireExistingSalt: true,
+    })
+
+    const result = await readerClient.getReplicationPBKDF2Salt({}, false).then(
+      (salt) => ({ kind: 'salt' as const, salt }),
+      (error: unknown) =>
+        error instanceof Error
+          ? {
+              kind: 'error' as const,
+              message: error.message,
+              cause: error.cause,
+            }
+          : { kind: 'unknown' as const, cause: error },
+    )
+
+    expect(result).toEqual({
+      kind: 'error',
+      message: '[object Object]',
+      cause,
+    })
   })
 
   it('normalizes Obsidian path characters before creating a document ID', async () => {
