@@ -328,7 +328,7 @@ describe('MCP tools', () => {
         reads += 1
         return reads === 1
           ? err(new Error('connect failed to couchdb.private.example:5984'))
-          : ok({ content: undefined, rev: undefined })
+          : ok({ content: Buffer.from('original'), rev: '1-test' })
       },
       put,
     }
@@ -360,8 +360,8 @@ describe('MCP tools', () => {
       arguments: { path: 'Notes/Entry.md', content: 'new note' },
     })
     const snapshotFailure = await client.callTool({
-      name: 'create_note',
-      arguments: { path: 'Notes/Entry.md', content: 'new note' },
+      name: 'update_note',
+      arguments: { path: 'Notes/Entry.md', rev: '1-test', content: 'new note' },
     })
     const output = () => ({
       backendFailure,
@@ -535,7 +535,9 @@ describe('MCP tools', () => {
         isError: true,
       },
       events: [{ event: 'mcp_write_revision_conflict', level: 'info' }],
-      snapshotBodies: ['{"stage":"before","path":"Notes/Entry.md"}'],
+      snapshotBodies: [
+        '{"stage":"before","path":"Notes/Entry.md","rev":"1-test"}',
+      ],
       readCalls: 1,
       putCalls: 1,
       note: { content: 'edited in Obsidian', rev: '2-test' },
@@ -611,7 +613,9 @@ describe('MCP tools', () => {
           fields: { operation: 'write', kind: 'error' },
         },
       ],
-      snapshotBodies: ['{"stage":"before","path":"Notes/Entry.md"}'],
+      snapshotBodies: [
+        '{"stage":"before","path":"Notes/Entry.md","rev":"1-test"}',
+      ],
     })
 
     await client.close()
@@ -684,11 +688,9 @@ describe('MCP tools', () => {
       logger: { error: () => undefined, info: () => undefined },
       fetcher: async () => {
         snapshotCalls += 1
-        return snapshotCalls === 1
-          ? new Response(JSON.stringify({ ok: true }), { status: 200 })
-          : new Response(JSON.stringify({ error: 'snapshot_failed' }), {
-              status: 500,
-            })
+        return new Response(JSON.stringify({ error: 'snapshot_failed' }), {
+          status: 500,
+        })
       },
     })
     const server = createMcpServer(
@@ -732,7 +734,7 @@ describe('MCP tools', () => {
         },
       },
       saved: 'new note',
-      snapshotCalls: 2,
+      snapshotCalls: 1,
     })
 
     await client.close()

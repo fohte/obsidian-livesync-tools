@@ -217,12 +217,20 @@ export class NoteWriter {
       )
     }
 
-    const beforeSnapshot = await this.requestSnapshot('before', path)
-    if (beforeSnapshot.isErr()) {
-      this.options.logger.error('mcp_before_snapshot_failed', {
-        kind: 'snapshot',
-      })
-      return err(beforeSnapshot.error)
+    // A create gets here only when there is no content to overwrite. `put` still
+    // rejects a note that appears at this path in the meantime.
+    if (request.kind !== 'create') {
+      const beforeSnapshot = await this.requestSnapshot(
+        'before',
+        path,
+        expectedRevision,
+      )
+      if (beforeSnapshot.isErr()) {
+        this.options.logger.error('mcp_before_snapshot_failed', {
+          kind: 'snapshot',
+        })
+        return err(beforeSnapshot.error)
+      }
     }
 
     const writeResult = await this.options.backend.put(
@@ -271,6 +279,7 @@ export class NoteWriter {
   private requestSnapshot(
     stage: 'before' | 'after',
     path: string,
+    rev?: string,
   ): ResultAsync<void, Error> {
     const snapshotError = noteWriteError(
       stage === 'before' ? 'before_snapshot_failed' : 'after_snapshot_failed',
@@ -281,7 +290,7 @@ export class NoteWriter {
         this.fetcher(this.options.snapshotUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ stage, path }),
+          body: JSON.stringify({ stage, path, rev }),
           signal: AbortSignal.timeout(
             this.options.snapshotTimeoutMs ?? SNAPSHOT_TIMEOUT_MS,
           ),

@@ -2,7 +2,7 @@
 
 MCP write tools let ChatGPT create and edit Markdown notes while preserving a recoverable GitHub backup and refusing concurrent edits. They are disabled unless `MCP_WRITE_ENABLED=true` and `MCP_SNAPSHOT_URL` is configured with an HTTP or HTTPS URL.
 
-The server does not authenticate callers or enforce human approval. ChatGPT's default confirmation dialog applies to calls routed through ChatGPT; direct MCP callers are not covered by it. Restrict network access or put the server behind an authenticated gateway. Every write still checks the current LiveSync revision, validates the path and secret patterns, and saves a before snapshot.
+The server does not authenticate callers or enforce human approval. ChatGPT's default confirmation dialog applies to calls routed through ChatGPT; direct MCP callers are not covered by it. Restrict network access or put the server behind an authenticated gateway. Every write still checks the current LiveSync revision, validates the path and secret patterns, and makes sure that the content it overwrites is backed up.
 
 ## Startup ID checks
 
@@ -32,11 +32,13 @@ An edit defaults to literal exact matching and must match exactly once in the bo
 
 The server reads the raw note and revision again before each write. A supplied revision that differs from the current revision is rejected. Writes pass through one in-process serial queue, and LiveSync applies an MVCC revision guard to the final write.
 
-Before writing, the server posts `{ "stage": "before", "path": "..." }` to `MCP_SNAPSHOT_URL` and waits up to 120 seconds for a successful response. A failure, queue-full response, or timeout aborts the write. After a successful write, the server requests `{ "stage": "after", "path": "..." }` best-effort. An after-snapshot failure is logged and included in the successful tool result as `afterSnapshot: "failed"`; a successful after snapshot returns `afterSnapshot: "succeeded"`.
+Before overwriting a note, the server posts `{ "stage": "before", "path": "...", "rev": "..." }` to `MCP_SNAPSHOT_URL`, where `rev` is the revision being overwritten, and waits up to 120 seconds for a successful response. A failure, queue-full response, or timeout aborts the write. After a successful write, the server requests `{ "stage": "after", "path": "..." }` best-effort. An after-snapshot failure is logged and included in the successful tool result as `afterSnapshot: "failed"`; a successful after snapshot returns `afterSnapshot: "succeeded"`.
+
+The backup daemon answers at once, without running a backup, when its last successful backup holds that revision of that path. Otherwise, including right after the daemon starts, it runs a backup before answering. `create_note` for a note with no existing content sends no before request, because nothing is overwritten. If a note appears at that path before the put, the write is rejected as a revision conflict.
 
 The before snapshot can take time. If the note changes while the server waits for that snapshot, LiveSync rejects the put as a revision conflict. The server leaves the note and index unchanged, skips the after snapshot, and logs `mcp_write_revision_conflict` at info level. Fetch the note again to get its latest revision, then retry the write.
 
-The before snapshot commits any external vault edits that were present before the MCP write. If the vault is unchanged since the last successful backup, the snapshot succeeds without a new commit and without checking the repository, because that backup already pushed the current state. Otherwise it reads only the changed notes, unless the [backup daemon has to rewrite the whole vault](../README.md#run-continuously). The after snapshot records the MCP change. To undo an incorrect write, revert the corresponding change in the GitHub backup and apply that change to CouchDB through the normal recovery process. The confirmation dialog can be remembered within a ChatGPT conversation; the revision, path, secret, and snapshot checks continue to apply to later writes.
+A before request that runs a backup also commits the external vault edits that are present at that time. If the vault is unchanged since the last successful backup, the run succeeds without a new commit and without checking the repository, because that backup already pushed the current state. Otherwise it reads only the changed notes, unless the [backup daemon has to rewrite the whole vault](../README.md#run-continuously). The after snapshot records the MCP change. Its commit can also contain edits to other notes made since the previous backup. To undo an incorrect write, revert only that note's change in the GitHub backup and apply it to CouchDB through the normal recovery process. The confirmation dialog can be remembered within a ChatGPT conversation; the revision, path, secret, and snapshot checks continue to apply to later writes.
 
 ## Backend failure kinds
 

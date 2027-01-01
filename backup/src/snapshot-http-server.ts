@@ -41,16 +41,18 @@ const parseSnapshotRequest = (
   }
   const stage: unknown = Reflect.get(body, 'stage')
   const path: unknown = Reflect.get(body, 'path')
+  const rev: unknown = Reflect.get(body, 'rev')
   if (
     (stage !== 'before' && stage !== 'after') ||
     typeof path !== 'string' ||
     path.trim().length === 0 ||
     path.length > MAX_PATH_LENGTH ||
-    /[\u0000-\u001f\u007f]/.test(path)
+    /[\u0000-\u001f\u007f]/.test(path) ||
+    (rev !== undefined && (typeof rev !== 'string' || rev.length === 0))
   ) {
     return err(new Error('invalid snapshot request'))
   }
-  return ok({ stage, path })
+  return ok({ stage, path, ...(rev === undefined ? {} : { rev }) })
 }
 
 export class SnapshotHttpServer {

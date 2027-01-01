@@ -1,8 +1,12 @@
 import { err, ok, Result, ResultAsync } from 'neverthrow'
 
-import type { BackupResult } from '#backup'
+import type { BackupResult, BackupStateStore } from '#backup'
 import type { ChangesFeedClient, CouchDbSequence } from '#changes-feed'
-import { GitOperationError, type SnapshotRequest } from '#git-backup'
+import {
+  GitOperationError,
+  type SnapshotRequest,
+  toRepoPath,
+} from '#git-backup'
 import type { Logger } from '#logger'
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000
@@ -137,6 +141,8 @@ export interface BackupDaemonDependencies {
   readonly clock?: Clock
   readonly debounceMs: number
   readonly maxWaitMs: number
+  /** Without it, every snapshot request waits for a backup run. */
+  readonly stateStore?: BackupStateStore
 }
 
 interface SnapshotWaiter {
@@ -186,6 +192,7 @@ export class BackupDaemon {
   requestSnapshot(request: SnapshotRequest): Promise<Result<void, unknown>> {
     if (this.stopped)
       return Promise.resolve(err(new Error('backup daemon stopped')))
+    if (this.isBackedUp(request)) return Promise.resolve(ok(undefined))
     if (this.pendingSnapshotRequests.length >= MAX_PENDING_SNAPSHOT_REQUESTS) {
       return Promise.resolve(err(new SnapshotQueueFullError()))
     }
@@ -198,6 +205,14 @@ export class BackupDaemon {
       void this.executeBackup()
     }
     return result
+  }
+
+  // The state changes only after a successful push, so a matching revision is
+  // already in the repository.
+  private isBackedUp({ stage, path, rev }: SnapshotRequest): boolean {
+    if (stage !== 'before' || rev === undefined) return false
+    const note = this.dependencies.stateStore?.last?.notes.get(toRepoPath(path))
+    return note?.rev === rev
   }
 
   private onChange(): void {
