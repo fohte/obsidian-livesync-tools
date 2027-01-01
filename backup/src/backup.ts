@@ -264,7 +264,9 @@ export const runBackup = async (
   config: BackupConfig,
   deps: BackupDependencies,
   snapshotRequests: readonly SnapshotRequest[] = [],
-): Promise<Result<BackupResult, BackupError>> => {
+  // Spelled out because knip reports VaultFetchError as unused when the exported
+  // signature reaches it only through the local alias.
+): Promise<Result<BackupResult, VaultFetchError | GitOperationError>> => {
   // deps.fetcherFactory constructs a third-party client (e.g. LivesyncVaultFetcher
   // wraps DirectFileManipulator) that may throw synchronously.
   const fetcherResult = Result.fromThrowable(
