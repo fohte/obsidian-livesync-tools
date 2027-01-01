@@ -83,7 +83,7 @@ class StubGit implements GitBackend {
   async vaultTreeId(): Promise<Result<string, GitOperationError>> {
     return ok('tree')
   }
-  async removeFile(): Promise<Result<void, GitOperationError>> {
+  async removeFiles(): Promise<Result<void, GitOperationError>> {
     return ok(undefined)
   }
   async writeFile(file: VaultFile): Promise<Result<void, GitOperationError>> {

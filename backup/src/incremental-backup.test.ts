@@ -225,6 +225,18 @@ const scenarios: readonly Scenario[] = [
     notes: { 'notes/new/a.md': 'body' },
   },
   {
+    name: 'removes only the named note when its name has glob characters',
+    before: (vault) => {
+      vault.put('a[1].md', 'bracketed')
+      vault.put('a1.md', 'plain')
+    },
+    change: (vault) => {
+      vault.remove('a[1].md')
+    },
+    reads: [],
+    notes: { 'notes/a1.md': 'plain' },
+  },
+  {
     name: 'renames a note whose path changes only in letter case',
     before: (vault) => {
       vault.put('a.md', 'body', 'A.md')

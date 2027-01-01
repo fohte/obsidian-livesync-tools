@@ -16,7 +16,9 @@ interface GitBackend {
   clone(): Promise<Result<void, GitOperationError>>
   vaultTreeId(): Promise<Result<string, GitOperationError>>
   beginVaultSync(): Promise<Result<void, GitOperationError>>
-  removeFile(path: string): Promise<Result<void, GitOperationError>>
+  removeFiles(
+    paths: readonly string[],
+  ): Promise<Result<void, GitOperationError>>
   writeFile(file: VaultFile): Promise<Result<void, GitOperationError>>
   commitAndPush(
     message: string,
@@ -185,10 +187,8 @@ const updateRepository = async (
     const beginResult = await git.beginVaultSync()
     if (beginResult.isErr()) return err(beginResult.error)
   } else {
-    for (const path of incremental.removed) {
-      const removeResult = await git.removeFile(path)
-      if (removeResult.isErr()) return err(removeResult.error)
-    }
+    const removeResult = await git.removeFiles(incremental.removed)
+    if (removeResult.isErr()) return err(removeResult.error)
   }
 
   const writeResult = await writeNotes(

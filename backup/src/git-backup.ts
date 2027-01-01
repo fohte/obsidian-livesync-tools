@@ -45,6 +45,9 @@ export interface CommitOutcome {
   readonly committed: boolean
 }
 
+// Keeps a command line within the operating system's argument length limit.
+const PATHSPECS_PER_COMMAND = 500
+
 const COMMIT_AUTHOR_NAME = 'obsidian-livesync-backup'
 const COMMIT_AUTHOR_EMAIL = 'obsidian-livesync-backup@users.noreply.github.com'
 
@@ -170,47 +173,53 @@ export class GitBackup {
     )
   }
 
-  private resolveVaultPath(
-    notePath: string,
-  ): { readonly vaultRoot: string; readonly dest: string } | undefined {
-    const vaultRoot = resolve(this.cloneDir, this.config.vaultSubdir)
+  private resolveVaultPath(notePath: string): string | undefined {
+    const vaultRoot = join(this.cloneDir, this.config.vaultSubdir)
     const normalized = toRepoPath(notePath)
     if (normalized.startsWith('../') || normalized.includes('/../')) {
       return undefined
     }
     const dest = join(vaultRoot, normalized)
-    return isPathInside(vaultRoot, dest) ? { vaultRoot, dest } : undefined
+    return isPathInside(vaultRoot, dest) ? dest : undefined
   }
 
-  async removeFile(path: string): Promise<Result<void, GitOperationError>> {
-    const resolved = this.resolveVaultPath(path)
-    if (resolved === undefined) {
-      return err(new GitOperationError('removeFile'))
+  async removeFiles(
+    paths: readonly string[],
+  ): Promise<Result<void, GitOperationError>> {
+    const pathspecs: string[] = []
+    for (const path of paths) {
+      const resolved = this.resolveVaultPath(path)
+      if (resolved === undefined) {
+        return err(new GitOperationError('removeFiles'))
+      }
+      pathspecs.push(`:(literal)${relative(this.cloneDir, resolved)}`)
     }
-    const { vaultRoot, dest } = resolved
-    return runGit('removeFile', async () => {
-      // Deleting only the file would leave the index entry, which keeps the old
-      // letter case on a case-insensitive filesystem.
-      await this.git.raw([
-        'rm',
-        '--quiet',
-        '--force',
-        '--ignore-unmatch',
-        '--',
-        `:(literal)${relative(this.cloneDir, dest)}`,
-      ])
+    return runGit('removeFiles', async () => {
+      // Deleting only the files would leave their index entries, which keep the
+      // old letter case on a case-insensitive filesystem.
+      for (let i = 0; i < pathspecs.length; i += PATHSPECS_PER_COMMAND) {
+        await this.git.raw([
+          'rm',
+          '--quiet',
+          '--force',
+          '--ignore-unmatch',
+          '--',
+          ...pathspecs.slice(i, i + PATHSPECS_PER_COMMAND),
+        ])
+      }
       // `git rm` prunes empty directories, including the vault subdir that
       // commitAndPush() passes to `git add`.
-      await mkdir(vaultRoot, { recursive: true })
+      await mkdir(join(this.cloneDir, this.config.vaultSubdir), {
+        recursive: true,
+      })
     })
   }
 
   async writeFile(file: VaultFile): Promise<Result<void, GitOperationError>> {
-    const resolved = this.resolveVaultPath(file.path)
-    if (resolved === undefined) {
+    const dest = this.resolveVaultPath(file.path)
+    if (dest === undefined) {
       return err(new GitOperationError('writeFile'))
     }
-    const { dest } = resolved
     const mkdirResult = await runGit('writeFile', () =>
       mkdir(dirname(dest), { recursive: true }),
     )
