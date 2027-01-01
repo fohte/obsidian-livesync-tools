@@ -31,7 +31,7 @@ type NoteVersion = Pick<VaultNote, 'id' | 'rev'>
 /** What the last successful backup left in the repository. */
 interface BackupState {
   readonly vaultTree: string
-  /** Keyed by the path in the repository. */
+  /** Keyed by the path relative to the vault subdir. */
   readonly notes: ReadonlyMap<string, NoteVersion>
 }
 
@@ -63,7 +63,7 @@ export class VaultFetchError extends BoundaryError {}
 type BackupError = VaultFetchError | GitOperationError
 
 interface VaultListing {
-  /** Keyed by the path in the repository. */
+  /** Keyed by the path relative to the vault subdir. */
   readonly notes: ReadonlyMap<string, VaultNote>
   readonly excluded: number
 }

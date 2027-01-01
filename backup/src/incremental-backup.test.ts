@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type BackupStateStore, runBackup } from '#backup'
 import { BackupDaemon } from '#backup-daemon'
 import type { BackupConfig } from '#config'
-import { GitBackup, type SnapshotRequest } from '#git-backup'
+import { GitBackup, GitOperationError, type SnapshotRequest } from '#git-backup'
 import { SafeLogger } from '#logger'
 
 const logger = new SafeLogger({ write: () => undefined })
@@ -174,15 +174,28 @@ const fullBackupOf = async (
   return full.notes()
 }
 
-/** The notes read since the last observation, and what the backup has done. */
+/**
+ * The notes read since the last observation and what the backup has done,
+ * along with the outcome of a run when the test is about it.
+ */
 const observe = (
   vault: FakeVault,
   backup: ReturnType<typeof createBackup>,
+  outcome?: unknown,
 ) => ({
+  outcome,
   reads: vault.takeReads(),
   clones: backup.clones(),
   notes: backup.notes(),
 })
+
+const observeWithFullBackup = async (
+  vault: FakeVault,
+  backup: ReturnType<typeof createBackup>,
+) => {
+  const incremental = observe(vault, backup)
+  return { ...incremental, full: await fullBackupOf(vault) }
+}
 
 interface Scenario {
   readonly name: string
@@ -213,18 +226,6 @@ const scenarios: readonly Scenario[] = [
     },
   },
   {
-    name: 'moves a renamed note',
-    before: (vault) => {
-      vault.put('old/a.md', 'body')
-    },
-    change: (vault) => {
-      vault.remove('old/a.md')
-      vault.put('new/a.md', 'body')
-    },
-    reads: ['new/a.md'],
-    notes: { 'notes/new/a.md': 'body' },
-  },
-  {
     name: 'removes only the named note when its name has glob characters',
     before: (vault) => {
       vault.put('a[1].md', 'bracketed')
@@ -235,6 +236,18 @@ const scenarios: readonly Scenario[] = [
     },
     reads: [],
     notes: { 'notes/a1.md': 'plain' },
+  },
+  {
+    name: 'moves a renamed note',
+    before: (vault) => {
+      vault.put('old/a.md', 'body')
+    },
+    change: (vault) => {
+      vault.remove('old/a.md')
+      vault.put('new/a.md', 'body')
+    },
+    reads: ['new/a.md'],
+    notes: { 'notes/new/a.md': 'body' },
   },
   {
     name: 'renames a note whose path changes only in letter case',
@@ -320,8 +333,12 @@ describe('incremental backup', () => {
       change(vault)
       ;(await backup.run())._unsafeUnwrap()
 
-      expect(observe(vault, backup)).toEqual({ reads, clones: 2, notes })
-      expect(await fullBackupOf(vault)).toEqual(notes)
+      expect(await observeWithFullBackup(vault, backup)).toEqual({
+        reads,
+        clones: 2,
+        notes,
+        full: notes,
+      })
     },
     30_000,
   )
@@ -336,14 +353,14 @@ describe('incremental backup', () => {
 
     const result = (await backup.run())._unsafeUnwrap()
 
-    expect(result).toEqual({
-      fetched: 0,
-      excluded: 1,
-      masked: 0,
-      written: 0,
-      committed: false,
-    })
-    expect(observe(vault, backup)).toEqual({
+    expect(observe(vault, backup, result)).toEqual({
+      outcome: {
+        fetched: 0,
+        excluded: 1,
+        masked: 0,
+        written: 0,
+        committed: false,
+      },
       reads: [],
       clones: 1,
       notes: { 'notes/a.md': 'body' },
@@ -404,8 +421,8 @@ describe('incremental backup', () => {
     vault.put('c.md', 'c')
     ;(await backup.run())._unsafeUnwrap()
 
-    expect(failed.isErr()).toBe(true)
-    expect(observe(vault, backup)).toEqual({
+    expect(observe(vault, backup, failed._unsafeUnwrapErr())).toEqual({
+      outcome: new GitOperationError('push'),
       reads: ['a.md', 'c.md'],
       clones: 3,
       notes: { 'notes/a.md': 'a2', 'notes/c.md': 'c' },
