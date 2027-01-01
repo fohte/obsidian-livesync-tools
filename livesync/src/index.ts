@@ -13,7 +13,7 @@ export {
   LivesyncRevisionWriter,
   LivesyncRevisionWriterError,
 } from '#revision-writer'
-export type { VaultFetcher, VaultFile } from '#vault-fetcher'
+export type { VaultFetcher, VaultFile, VaultNote } from '#vault-fetcher'
 export {
   LivesyncVaultFetcher,
   MissingChunkError,

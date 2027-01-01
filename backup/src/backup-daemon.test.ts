@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import type { VaultFetcher, VaultFile } from 'livesync/vault-fetcher'
+import type { VaultFetcher, VaultNote } from 'livesync/vault-fetcher'
 import { err, ok, type Result } from 'neverthrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -684,8 +684,16 @@ const createBareRepository = (
 }
 
 const vaultFetcher = (content: string): VaultFetcher => ({
-  fetchAll: async function* (): AsyncIterable<VaultFile> {
-    yield { path: 'note.md', content: { kind: 'text', text: content } }
+  listNotes: async function* (): AsyncIterable<VaultNote> {
+    yield {
+      path: 'note.md',
+      id: 'note',
+      rev: content,
+      read: async () => ({
+        path: 'note.md',
+        content: { kind: 'text', text: content },
+      }),
+    }
   },
   close: async () => undefined,
 })

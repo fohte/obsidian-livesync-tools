@@ -2,13 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CouchDbConfig } from '#config'
 
-type FakeEntry =
-  false | { path: string; data: string[]; deleted?: boolean; type?: string }
+interface FakeEntry {
+  _id: string
+  _rev: string
+  path: string
+  data: string[]
+  deleted?: boolean
+  type?: string
+}
 
 const state = vi.hoisted(() => ({
   resolveReady: undefined as (() => void) | undefined,
   entries: [] as FakeEntry[],
-  enumerateCallCount: 0,
+  ranges: [] as [string, string][],
+  readIds: [] as string[],
   lastInstance: undefined as
     | {
         $$getReplicator: () => unknown
@@ -19,7 +26,8 @@ const state = vi.hoisted(() => ({
         ) => Promise<Uint8Array>
       }
     | undefined,
-  throwAfterEntries: undefined as Error | undefined,
+  listError: undefined as Error | undefined,
+  readError: undefined as Error | undefined,
   requireSalt: false,
   syncParamWriteCount: 0,
   rawGetCount: 0,
@@ -59,13 +67,23 @@ vi.mock('../vendor-dist/direct-file-manipulator.mjs', () => {
       if (!stored) throw new Error('Failed to fetch synchronisation parameters')
       return new Uint8Array([1])
     }
-    async *enumerateAllNormalDocs() {
-      state.enumerateCallCount++
+    readonly liveSyncLocalDB = {
+      findEntries: (startKey: string, endKey: string) =>
+        this.findEntries(startKey, endKey),
+    }
+    private async *findEntries(startKey: string, endKey: string) {
+      state.ranges.push([startKey, endKey])
       if (state.requireSalt) {
         await this.getReplicationPBKDF2Salt({}, false)
       }
-      for (const entry of state.entries) yield entry
-      if (state.throwAfterEntries) throw state.throwAfterEntries
+      if (state.listError) throw state.listError
+      // The fake database holds every document in the first range.
+      if (startKey === '') yield* state.entries
+    }
+    async getByMeta(meta: FakeEntry) {
+      state.readIds.push(meta._id)
+      if (state.readError) throw state.readError
+      return meta
     }
     async close() {}
   }
@@ -89,10 +107,31 @@ const couchdbConfig = (): CouchDbConfig => ({
   handleFilenameCaseSensitive: false,
 })
 
+const entry = (
+  id: string,
+  path: string,
+  data: string[],
+  rest: Partial<FakeEntry> = {},
+): FakeEntry => ({
+  _id: id,
+  _rev: `1-${id}`,
+  path,
+  data,
+  type: 'plain',
+  ...rest,
+})
+
 const collect = async <T>(iterable: AsyncIterable<T>): Promise<T[]> => {
   const items: T[] = []
   for await (const item of iterable) items.push(item)
   return items
+}
+
+const readyNotes = async () => {
+  const fetcher = new LivesyncVaultFetcher(couchdbConfig())
+  const done = collect(fetcher.listNotes())
+  state.resolveReady?.()
+  return done
 }
 
 const flushMicrotasks = async (): Promise<void> => {
@@ -102,64 +141,72 @@ const flushMicrotasks = async (): Promise<void> => {
 beforeEach(() => {
   state.resolveReady = undefined
   state.entries = []
-  state.enumerateCallCount = 0
+  state.ranges = []
+  state.readIds = []
   state.lastInstance = undefined
-  state.throwAfterEntries = undefined
+  state.listError = undefined
+  state.readError = undefined
   state.requireSalt = false
   state.syncParamWriteCount = 0
   state.rawGetCount = 0
 })
 
-describe('LivesyncVaultFetcher.fetchAll', () => {
-  it('does not enumerate docs until the CouchDB connection is ready', async () => {
+describe('LivesyncVaultFetcher.listNotes', () => {
+  it('walks the note ID ranges only after the CouchDB connection is ready', async () => {
     const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.fetchAll())
+    const done = collect(fetcher.listNotes())
 
     await flushMicrotasks()
-    expect(state.enumerateCallCount).toBe(0)
-
+    const rangeCountBeforeReady = state.ranges.length
     state.resolveReady?.()
     await done
 
-    expect(state.enumerateCallCount).toBe(1)
+    expect(rangeCountBeforeReady).toBe(0)
+    expect(state.ranges).toEqual([
+      ['', 'h:'],
+      ['h:\u{10ffff}', 'i:'],
+      ['i:\u{10ffff}', 'ix:'],
+      ['ix:\u{10ffff}', 'ps:'],
+      ['ps:\u{10ffff}', '\u{10ffff}'],
+    ])
   })
 
-  it('maps raw entries to vault files, skipping unusable ones', async () => {
+  it('lists usable notes without reading their bodies', async () => {
     state.entries = [
-      { path: 'notes/a.md', data: ['hello ', 'world'], type: 'plain' },
-      {
-        path: 'attachments/photo.jpg',
-        data: [Buffer.from([0xff, 0xd8]).toString('base64')],
-        type: 'newnote',
-      },
-      {
-        path: 'attachments/multi-chunk.bin',
-        data: [
+      entry('a', 'notes/a.md', ['a']),
+      entry('b', 'attachments/photo.jpg', [], { type: 'newnote' }),
+      entry('c', 'notes/deleted.md', ['gone'], { deleted: true }),
+      entry('d', '', ['x']),
+      entry('e', 'internal/ignored', ['x'], { type: 'other' }),
+    ]
+
+    const notes = await readyNotes()
+
+    expect(notes.map(({ path, id, rev }) => [path, id, rev])).toEqual([
+      ['notes/a.md', 'a', '1-a'],
+      ['attachments/photo.jpg', 'b', '1-b'],
+    ])
+    expect(state.readIds).toEqual([])
+  })
+
+  it('reads text and multi-chunk binary content', async () => {
+    state.entries = [
+      entry('a', 'notes/a.md', ['hello ', 'world']),
+      entry(
+        'b',
+        'attachments/multi-chunk.bin',
+        [
           Buffer.from([0, 1]).toString('base64'),
           Buffer.from([2, 3, 255]).toString('base64'),
         ],
-        type: 'newnote',
-      },
-      {
-        path: 'notes/deleted.md',
-        data: ['gone'],
-        type: 'plain',
-        deleted: true,
-      },
-      false,
-      { path: '', data: ['x'], type: 'plain' },
-      { path: 'internal/ignored', data: ['x'], type: 'other' },
+        { type: 'newnote' },
+      ),
     ]
-    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.fetchAll())
-    state.resolveReady?.()
 
-    expect(await done).toEqual([
+    const notes = await readyNotes()
+
+    expect(await Promise.all(notes.map((note) => note.read()))).toEqual([
       { path: 'notes/a.md', content: { kind: 'text', text: 'hello world' } },
-      {
-        path: 'attachments/photo.jpg',
-        content: { kind: 'binary', bytes: Buffer.from([0xff, 0xd8]) },
-      },
       {
         path: 'attachments/multi-chunk.bin',
         content: { kind: 'binary', bytes: Buffer.from([0, 1, 2, 3, 255]) },
@@ -169,12 +216,9 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
 
   it('fails on missing encryption salt without writing sync parameters', async () => {
     state.requireSalt = true
-    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.fetchAll())
-    state.resolveReady?.()
 
     expect(
-      await done
+      await readyNotes()
         .catch((error: unknown) => error)
         .then((error) => [error, state.syncParamWriteCount, state.rawGetCount]),
     ).toEqual([
@@ -188,7 +232,7 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
     vi.useFakeTimers()
     try {
       const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-      const done = collect(fetcher.fetchAll())
+      const done = collect(fetcher.listNotes())
       const advance = vi.advanceTimersByTimeAsync(30_000)
 
       await expect(done).rejects.toBeInstanceOf(VaultFetcherTimeoutError)
@@ -207,28 +251,31 @@ describe('LivesyncVaultFetcher.fetchAll', () => {
     expect(state.lastInstance?.$$getReplicator()).toBeUndefined()
   })
 
-  it('wraps a "Corrupted document" failure as MissingChunkError, extracting the path', async () => {
-    state.entries = [{ path: 'notes/a.md', data: ['ok'], type: 'plain' }]
-    state.throwAfterEntries = new Error(
-      'Corrupted document: notes/inbox/broken.md',
-    )
-    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.fetchAll())
-    state.resolveReady?.()
+  it('wraps a "Corrupted document" read failure as MissingChunkError, extracting the path', async () => {
+    state.entries = [entry('a', 'notes/inbox/broken.md', [])]
+    state.readError = new Error('Corrupted document: notes/inbox/broken.md')
+    const notes = await readyNotes()
 
-    const caught: unknown = await done.catch((e: unknown) => e)
+    const caught: unknown = await notes[0]?.read().catch((e: unknown) => e)
+
     expect(caught).toEqual(
-      new MissingChunkError('notes/inbox/broken.md', state.throwAfterEntries),
+      new MissingChunkError('notes/inbox/broken.md', state.readError),
     )
   })
 
-  it('propagates enumeration failures unrelated to missing chunks unchanged', async () => {
+  it('propagates listing failures unchanged', async () => {
     const boom = new Error('boom')
-    state.throwAfterEntries = boom
-    const fetcher = new LivesyncVaultFetcher(couchdbConfig())
-    const done = collect(fetcher.fetchAll())
-    state.resolveReady?.()
+    state.listError = boom
 
-    await expect(done).rejects.toBe(boom)
+    await expect(readyNotes()).rejects.toBe(boom)
+  })
+
+  it('propagates read failures unrelated to missing chunks unchanged', async () => {
+    const boom = new Error('boom')
+    state.entries = [entry('a', 'notes/a.md', [])]
+    state.readError = boom
+    const notes = await readyNotes()
+
+    await expect(notes[0]?.read()).rejects.toBe(boom)
   })
 })
