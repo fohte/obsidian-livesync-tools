@@ -703,7 +703,7 @@ describe('NoteWriter', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index: new VaultIndex(defaultExclude),
-      logger: { error: () => undefined },
+      logger: { error: () => undefined, info: () => undefined },
       fetcher,
       snapshotTimeoutMs: 1,
     }).write({

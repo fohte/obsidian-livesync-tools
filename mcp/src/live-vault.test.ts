@@ -628,7 +628,7 @@ describe('LiveVaultIndex', () => {
       handleFilenameCaseSensitive: false,
       snapshotUrl: 'http://backup.example.invalid/snapshots',
       index,
-      logger: { error: vi.fn() },
+      logger: { error: vi.fn(), info: vi.fn() },
       fetcher: async () => snapshotResponse(),
     })
     const createMismatch = await writer.write({

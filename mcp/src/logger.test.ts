@@ -155,4 +155,28 @@ describe('SafeLogger', () => {
       ],
     })
   })
+
+  it('writes info events without sending them to Sentry', () => {
+    const stdout = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const logger = new SafeLogger()
+
+    logger.info('mcp_write_revision_conflict')
+
+    const output = () => ({
+      stdout: stdout.mock.calls,
+      sentryCalls: captureWithFingerprint.mock.calls.length,
+    })
+
+    expect(output()).toEqual({
+      stdout: [
+        [
+          JSON.stringify({
+            event: 'mcp_write_revision_conflict',
+            level: 'info',
+          }),
+        ],
+      ],
+      sentryCalls: 0,
+    })
+  })
 })

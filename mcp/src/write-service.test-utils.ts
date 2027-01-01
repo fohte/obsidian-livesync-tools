@@ -46,7 +46,7 @@ export const createWriter = (
   fetcher: typeof fetch = () => Promise.resolve(snapshotResponse()),
   handleFilenameCaseSensitive = false,
 ) => {
-  const events: { readonly event: string; readonly fields: unknown }[] = []
+  const events: { readonly event: string; readonly fields?: unknown }[] = []
   const index = new VaultIndex(exclude)
   const writer = new NoteWriter({
     backend,
@@ -56,6 +56,7 @@ export const createWriter = (
     index,
     logger: {
       error: (event, fields) => events.push({ event, fields }),
+      info: (event) => events.push({ event }),
     },
     fetcher,
   })

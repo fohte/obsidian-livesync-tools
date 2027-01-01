@@ -34,4 +34,6 @@ The server reads the raw note and revision again before each write. A supplied r
 
 Before writing, the server posts `{ "stage": "before", "path": "..." }` to `MCP_SNAPSHOT_URL` and waits up to 120 seconds for a successful response. A failure, queue-full response, or timeout aborts the write. After a successful write, the server requests `{ "stage": "after", "path": "..." }` best-effort. An after-snapshot failure is logged and included in the successful tool result as `afterSnapshot: "failed"`; a successful after snapshot returns `afterSnapshot: "succeeded"`.
 
+The before snapshot can take time. If the note changes while the server waits for that snapshot, LiveSync rejects the put as a revision conflict. The server leaves the note and index unchanged, skips the after snapshot, and logs `mcp_write_revision_conflict` at info level. Fetch the note again to get its latest revision, then retry the write.
+
 The before snapshot commits any external vault edits that were present before the MCP write. The after snapshot records the MCP change. To undo an incorrect write, revert the corresponding change in the GitHub backup and apply that change to CouchDB through the normal recovery process. The confirmation dialog can be remembered within a ChatGPT conversation; the revision, path, secret, and snapshot checks continue to apply to later writes.
